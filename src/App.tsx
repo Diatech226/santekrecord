@@ -278,7 +278,8 @@ export default function App() {
 
     if (monitorRequested || engineRunning) {
       try {
-        await api.stopMonitoring();
+        const result = await api.stopMonitoring();
+        if (result.recording_error) setErrorMessage(result.recording_error);
       } catch (error) {
         setErrorMessage(error instanceof Error ? error.message : 'Unable to stop monitoring');
         return;

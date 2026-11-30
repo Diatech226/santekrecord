@@ -1,4 +1,5 @@
 """GNU Radio worker, run with the distro Python that owns the DSP bindings."""
+from importlib import import_module
 import math
 import os
 import sys
@@ -6,13 +7,25 @@ import sys
 from hackrf_protocol import TUNE_MARKER
 
 
+def load_dependencies():
+    modules = []
+    for name in ("gnuradio.gr", "gnuradio.analog", "gnuradio.blocks", "gnuradio.filter",
+                 "osmosdr"):
+        try:
+            modules.append(import_module(name))
+        except (ImportError, OSError) as exc:
+            raise RuntimeError(f"Dépendance HackRF {name} ({sys.executable}) : {exc}") from exc
+    if not hasattr(modules[3], "firdes"):
+        raise RuntimeError(f"Dépendance HackRF gnuradio.filter.firdes ({sys.executable}) : liaison absente")
+    return modules
+
+
 def receive(serial, frequency_hz):
     # Preserve a dedicated PCM descriptor; native diagnostics may write stdout.
     pcm_fd = os.dup(sys.stdout.fileno())
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
-    import osmosdr
-    from gnuradio import analog, blocks, filter, gr
-    from gnuradio.filter import firdes
+    gr, analog, blocks, filter, osmosdr = load_dependencies()
+    firdes = filter.firdes
 
     sample_rate = 8_000_000
 
@@ -68,4 +81,12 @@ def receive(serial, frequency_hz):
 
 
 if __name__ == "__main__":
-    receive(sys.argv[1], int(sys.argv[2]))
+    # The FIFO adapter gnuradio.py lives next to this worker. Keep that
+    # directory out of third-party resolution after loading our protocol.
+    worker_dir = os.path.dirname(os.path.realpath(__file__))
+    sys.path[:] = [entry for entry in sys.path if os.path.realpath(entry) != worker_dir]
+    if sys.argv[1:] == ["--check-dependencies"]:
+        load_dependencies()
+        print("Dépendances HackRF OK")
+    else:
+        receive(sys.argv[1], int(sys.argv[2]))

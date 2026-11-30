@@ -323,3 +323,47 @@ def test_manual_mode_does_not_create_voice_offer(station):
     [recording] = client.get("/api/recordings").json()
     assert recording["frequency_hz"] == CARRIER
     assert recording["trigger_mode"] == "manual"
+
+
+def test_recording_storage_failure_cleans_start_and_can_retry(station, monkeypatch):
+    engine, client = station
+    assert client.post("/api/recording/start").status_code == 409
+    assert not list(Path(engine.recordings_dir).glob("*.part"))
+    assert start_scan(client).status_code == 200
+    eventually(lambda: engine.scan.heard_signal)
+
+    def disk_full(_chunks):
+        raise OSError("disque plein")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(engine.recorder, "_append_spool", disk_full)
+        failure = client.post("/api/recording/start")
+        assert failure.status_code == 507
+        assert "disque plein" in failure.json()["detail"]
+        assert not engine.get_telemetry()["recording"]
+        assert not list(Path(engine.recordings_dir).glob("*.part"))
+        assert client.get("/api/recordings").json() == []
+
+    assert client.post("/api/recording/start").json()["manual_recording"]
+    assert engine.get_telemetry()["recording_error"] is None
+    source = engine.source
+    start_frame = source.frames
+    eventually(lambda: source.frames >= start_frame + 3)
+    with monkeypatch.context() as fault:
+        fault.setattr(engine.recorder, "_append_spool", disk_full)
+        eventually(lambda: not engine.recorder.is_recording)
+        assert "Écriture" in engine.get_telemetry()["recording_error"]
+        assert len(list(Path(engine.recordings_dir).glob("*.pcm.part"))) == 1
+    assert client.post("/api/recording/start").json()["manual_recording"]
+    start_frame = source.frames
+    eventually(lambda: source.frames >= start_frame + 3)
+    def wav_unavailable(*args, **kwargs):
+        raise RuntimeError("WAV inaccessible")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(engine.recorder, "_write_wav_atomic", wav_unavailable)
+        response = client.post("/api/recording/stop").json()
+        assert not response["recording"]
+        assert "WAV inaccessible" in response["recording_error"]
+    assert not client.get("/api/recordings").json()
+    assert len(list(Path(engine.recordings_dir).glob("*.pcm.part"))) == 2

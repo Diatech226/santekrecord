@@ -31,6 +31,7 @@ export function HackRFControls({ settings, telemetry, onTuned, onUpdate, onStop 
   const applied = telemetry?.applied_frequency_hz;
   const recording = Boolean(telemetry?.recording && applied);
   const receiving = Boolean(applied);
+  const recordReady = Boolean(telemetry?.hackrf_record_ready);
   const scan = telemetry?.hackrf_scan;
   const recordMode = telemetry?.hackrf_record_mode ?? 'auto';
   const confirmation = telemetry?.hackrf_confirmation;
@@ -294,7 +295,7 @@ export function HackRFControls({ settings, telemetry, onTuned, onUpdate, onStop 
           <div role="alert" className="rounded border border-amber-400/60 bg-amber-400/10 p-3">
             <p className="mb-2">Voix détectée. Enregistrer cette transmission ?</p>
             <div className="flex gap-2">
-              <button type="button" className={choice(true)} disabled={busy} onClick={() => answer(true)}>Enregistrer</button>
+              <button type="button" className={choice(true)} disabled={busy || !recordReady} onClick={() => answer(true)}>Enregistrer</button>
               <button type="button" className={choice(false)} disabled={busy} onClick={() => answer(false)}>Ignorer</button>
             </div>
           </div>
@@ -304,7 +305,7 @@ export function HackRFControls({ settings, telemetry, onTuned, onUpdate, onStop 
             {listening ? 'Muet' : 'Écouter en direct'}
           </button>
           {confirmation == null && (
-            <button type="button" className={choice(false)} disabled={!applied || busy || telemetry?.manual_recording}
+            <button type="button" className={choice(false)} disabled={!recordReady || busy || telemetry?.manual_recording}
               onClick={() => void run(async () => onUpdate(await api.setManualRecording(true)))}>Enregistrer</button>
           )}
           <button type="button" className={choice(recording)} disabled={!recording || busy}
@@ -312,7 +313,8 @@ export function HackRFControls({ settings, telemetry, onTuned, onUpdate, onStop 
         </div>
       </div>
       <p role="status">{receiveStatus && `${receiveStatus} · `}{applied ? `Réception · ${applied / 1e6} MHz · NFM` : 'Aucune fréquence appliquée'}</p>
-      {error && <p role="alert" className="text-red-400">{error}</p>}
+      {receiving && !recordReady && <p role="status">Attente d’un flux audio HackRF stable…</p>}
+      {(error || telemetry?.recording_error) && <p role="alert" className="text-red-400">{error || telemetry?.recording_error}</p>}
     </div>
   );
 }

@@ -97,7 +97,7 @@ class HackRFSource(AudioSource):
         self._diagnostics = tempfile.TemporaryFile()
         try:
             self._process = subprocess.Popen(
-                ["/usr/bin/python3", "-u", str(Path(__file__).with_name("hackrf_receiver.py")),
+                ["/usr/bin/python3", "-E", "-s", "-u", str(Path(__file__).with_name("hackrf_receiver.py")),
                  self.serial, str(self.frequency_hz)],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._diagnostics, bufsize=0,
             )
@@ -116,7 +116,11 @@ class HackRFSource(AudioSource):
             raise
 
     def _error(self):
-        report = os.pread(self._diagnostics.fileno(), 4096, 0).decode(errors="replace").strip()
+        size = os.fstat(self._diagnostics.fileno()).st_size
+        report = os.pread(self._diagnostics.fileno(), 8192, max(0, size - 8192)).decode(errors="replace").strip()
+        for line in reversed(report.splitlines()):
+            if line.startswith("RuntimeError: Dépendance HackRF "):
+                return line.removeprefix("RuntimeError: ")
         if error := _hardware_error(report):
             return error
         if "ModuleNotFoundError" in report or "ImportError" in report:

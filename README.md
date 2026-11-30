@@ -296,13 +296,20 @@ Pour accéder à l'application depuis une autre machine du réseau, ouvrez les p
 
 1. Sur Debian, Ubuntu ou Raspberry Pi OS 64 bits, installez les dépendances radio avec
    `sudo apt install gnuradio gr-osmosdr hackrf`. Le récepteur utilise les modules GNU Radio
-   du Python système. Vérifiez-les avec `/usr/bin/python3 -c 'import gnuradio, osmosdr'`.
+   du Python système. Depuis le dépôt, lancez le même contrôle d’import que le récepteur,
+   sans ouvrir le HackRF :
+   ```bash
+   /usr/bin/python3 -E -s backend/app/audio/hackrf_receiver.py --check-dependencies
+   ```
+   En cas d’échec, relevez la dernière ligne `Dépendance HackRF …` pour identifier le module
+   ou la bibliothèque en cause.
 2. Passez le PortaPack en **mode HackRF**, branchez-le en USB et vérifiez que `hackrf_info`
    voit le numéro de série avec le compte qui lance SantekRecord. Fermez les autres logiciels SDR.
 3. Lancez SantekRecord avec `./start_kali.sh`. Dans **HackRF USB**, choisissez le périphérique,
    sélectionnez **Fréquence fixe**, saisissez un canal NFM et cliquez sur **Démarrer la réception NFM**.
    Vérifiez la fréquence et la courbe de puissance RF dans le panneau de télémétrie.
-4. Sélectionnez **Manuel** puis **Enregistrer** pendant un passage sans voix.
+4. Attendez la réception du flux audio, puis sélectionnez **Manuel** et **Enregistrer**
+   pendant un passage sans voix.
    Activez **Muet** pendant la capture, cliquez sur **Arrêter l’enregistrement** et relisez le WAV
    dans l’historique. Vérifiez la fréquence, la modulation NFM et le mode de déclenchement.
 

@@ -248,7 +248,7 @@ export const api = {
     return await res.json();
   },
 
-  async stopMonitoring(): Promise<{ success: boolean; message: string }> {
+  async stopMonitoring(): Promise<{ success: boolean; message: string; recording_error?: string | null }> {
     try {
       const res = await fetch(`${API_BASE}/monitor/stop`, {
         method: 'POST',

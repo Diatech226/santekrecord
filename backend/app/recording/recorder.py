@@ -4,6 +4,7 @@ import threading
 import time
 import wave
 from collections import deque
+from contextlib import suppress
 from datetime import datetime, timezone
 from typing import Optional, Callable
 
@@ -41,6 +42,7 @@ class AudioRecorderEngine:
         self._radio_frequency_hz = config.frequency_hz
         self._wait_for_voice_end = False
         self.current_status = "idle"
+        self.last_error: Optional[str] = None
         self.metrics = []
         self.segmenter = SpeechSegmenter()  # compatibility for legacy integrations
         self.radio_activity_samples = 0
@@ -115,9 +117,8 @@ class AudioRecorderEngine:
             if not self.is_recording:
                 recording_id, start_iso = self._new_id()
                 mode = "voice_confirmed_manually" if buffered else "manual"
-                self._open_spool(recording_id, start_iso, trigger_mode=mode)
+                self._begin_spool(recording_id, start_iso, buffered or (), mode)
                 if buffered:
-                    self._append_spool(buffered)
                     self.total_samples = sum(map(len, buffered))
                 self.session_manager.open(recording_id, start_iso, 0)
                 self.session_start_sample = 0
@@ -125,7 +126,11 @@ class AudioRecorderEngine:
                 self.is_recording = True
             else:
                 session = self.session_manager.session
-                self._write_manifest(session.communication_id, session.start_iso, "voice_then_manual")
+                try:
+                    self._write_manifest(session.communication_id, session.start_iso, "voice_then_manual")
+                except OSError as exc:
+                    self._remove_start_files(session.communication_id, suffixes=(".recording.json.part.tmp",))
+                    raise OSError(f"Impossible de passer en enregistrement manuel : {exc}") from exc
                 self._trigger_mode = "voice_then_manual"
             self.manual_recording = True
             self.current_status = "communication_active"
@@ -157,6 +162,35 @@ class AudioRecorderEngine:
         if self.config.source == "hackrf":
             return self._radio_frequency_hz
         return self.config.frequency_hz if self.config.source == "gnuradio" else None
+
+    def _remove_start_files(self, recording_id, suffixes):
+        for suffix in suffixes:
+            with suppress(OSError):
+                os.unlink(os.path.join(self.recordings_dir, recording_id + suffix))
+
+    def _begin_spool(self, recording_id, start_iso, chunks, mode="confirmed_voice"):
+        # Detach any spool preserved by a previous write failure.
+        self._spool_path = None
+        try:
+            self._open_spool(recording_id, start_iso, trigger_mode=mode)
+            self._append_spool(chunks)
+        except OSError as exc:
+            self._reset_after_storage_error(f"Impossible de démarrer l’enregistrement : {exc}")
+            self._remove_start_files(recording_id, (".pcm.part", ".recording.json.part", ".recording.json.part.tmp"))
+            raise OSError(self.last_error) from exc
+        self.last_error = None
+
+    def _reset_after_storage_error(self, message):
+        self.last_error = message
+        self.session_manager.finish("storage_error")
+        spool, self._spool_file = self._spool_file, None
+        if spool is not None:
+            with suppress(OSError):
+                spool.close()
+        self._spool_path = None
+        self._clear()
+        self.current_status = "listening"
+        self._wait_for_voice_end = True
 
     def _open_spool(self, recording_id, start_iso, trigger_mode="confirmed_voice"):
         self._trigger_mode = trigger_mode
@@ -267,8 +301,10 @@ class AudioRecorderEngine:
             communication_id, start_iso = self._new_id()
             self.recorded_chunks = [x.copy() for x in self.pre_buffer]
             self.total_samples = sum(map(len, self.recorded_chunks))
-            self._open_spool(communication_id, start_iso)
-            self._append_spool(self.recorded_chunks)
+            try:
+                self._begin_spool(communication_id, start_iso, self.recorded_chunks)
+            except OSError:
+                return self.current_status, True, False
             self.session_start_sample = 0
             self.session_manager.open(communication_id, start_iso, 0)
             self.is_recording = True
@@ -285,7 +321,11 @@ class AudioRecorderEngine:
         # Keep only a small compatibility/debug window; the spool is canonical.
         if len(self.recorded_chunks) > 64:
             self.recorded_chunks.pop(0)
-        self._append_spool([chunk])
+        try:
+            self._append_spool([chunk])
+        except OSError as exc:
+            self._reset_after_storage_error(f"Écriture de l’enregistrement interrompue : {exc}")
+            return self.current_status, bool(speech_confirmed), False
         start, end = self.total_samples, self.total_samples + len(chunk)
         self.total_samples = end
         if metrics:
@@ -329,6 +369,12 @@ class AudioRecorderEngine:
 
     def _save_active_session(self, reason="ambient_timeout"):
         session = self.session_manager.finish(reason)
+        try:
+            self._write_session(session, reason)
+        except (OSError, RuntimeError) as exc:
+            self._reset_after_storage_error(f"Impossible de finaliser l’enregistrement : {exc}")
+
+    def _write_session(self, session, reason):
         if not session or self.total_samples <= 0:
             if session:
                 self._discard_spool(session.communication_id)
@@ -341,10 +387,7 @@ class AudioRecorderEngine:
                 os.fsync(self._spool_file.fileno())
             except OSError as exc:
                 print(f"[RECORDER] Final spool fsync failed; preserving {self._spool_path}: {exc}")
-                self._spool_file.close()
-                self._spool_file = None
-                self._clear()
-                return
+                raise
             self._spool_file.close()
             self._spool_file = None
         if self._spool_path and os.path.exists(self._spool_path):

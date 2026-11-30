@@ -432,7 +432,7 @@ def start_monitoring(settings_override: Optional[AppConfig] = None, engine=Depen
 def stop_monitoring(engine=Depends(get_engine)):
     with engine.control_lock:
         engine.stop()
-    return {"success": True, "message": "Monitoring stopped"}
+    return {"success": True, "message": "Monitoring stopped", "recording_error": engine.recorder.last_error}
 
 
 @router.get("/audio/hackrf/devices")
@@ -509,6 +509,8 @@ def answer_hackrf_confirmation(request: HackRFConfirmation, engine=Depends(get_e
             engine.answer_voice_confirmation(request.request_id, request.accept)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(status_code=507, detail=str(exc)) from exc
         return engine.get_telemetry()
 
 
@@ -518,6 +520,8 @@ def _set_manual_recording(engine, enabled):
             engine.set_hackrf_manual_record(enabled)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(status_code=507, detail=str(exc)) from exc
         return engine.get_telemetry()
 
 
