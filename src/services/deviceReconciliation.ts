@@ -88,3 +88,11 @@ export function reconcileSelectedDevice(
     selected_device_available: false,
   };
 }
+
+export function resolveHackRFSelection<T extends { serial: string }>(
+  devices: T[], previousSerial: string,
+): T | undefined {
+  const canonical = (serial: string) => serial.toLowerCase().replace(/^0+/, '');
+  return devices.find(device => previousSerial && canonical(device.serial) === canonical(previousSerial)) ??
+    (devices.length === 1 ? devices[0] : undefined);
+}

@@ -97,3 +97,34 @@ def test_absent_hackrf_is_reported_before_opening_worker(monkeypatch):
     with pytest.raises(RuntimeError, match="HackRF One absent"):
         source.start()
     assert not source.is_active
+
+
+def test_discovery_falls_back_to_native_serial_and_rejects_stale_selection(tmp_path, monkeypatch):
+    from backend.app.audio import hackrf
+    from backend.app.api.routes import get_hackrf_devices
+
+    # The kernel can see the USB ID without exposing a readable serial attribute.
+    device = tmp_path / "1-2"
+    device.mkdir()
+    (device / "idVendor").write_text("1d50\n")
+    (device / "idProduct").write_text("6089\n")
+    monkeypatch.setattr(hackrf, "USB_DEVICES", tmp_path)
+    monkeypatch.setattr(hackrf, "_probe_hackrf", lambda: "Found HackRF\nSerial number: 00000000aabb1122\n")
+    [detected] = get_hackrf_devices()
+    assert detected["serial"] == "00000000aabb1122"
+    assert hackrf.normalize_serial(detected["serial"]) == hackrf.normalize_serial("aabb1122")
+    with pytest.raises(RuntimeError, match="sélectionné n’est plus disponible"):
+        HackRFSource("deadbeef", 145_500_000, 16000).start()
+
+
+@pytest.mark.parametrize(("report", "message"), [
+    ("failed: LIBUSB_ERROR_ACCESS", "Permissions USB insuffisantes"),
+    ("failed: LIBUSB_ERROR_BUSY", "HackRF occupé"),
+])
+def test_discovery_reports_specific_driver_errors(tmp_path, monkeypatch, report, message):
+    from backend.app.audio import hackrf
+
+    monkeypatch.setattr(hackrf, "USB_DEVICES", tmp_path)
+    monkeypatch.setattr(hackrf, "_probe_hackrf", lambda: report)
+    with pytest.raises(RuntimeError, match=message):
+        HackRFSource("0000aabb", 145_500_000, 16000).start()

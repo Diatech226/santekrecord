@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from ..config.settings import AppConfig, load_config, save_config
 from ..audio.hackrf import list_hackrf_devices
-from ..audio.scan import ScanAction, ScanPlan
+from ..audio.scan import RecordingMode, ScanAction, ScanPlan
 from ..audio.microphone import MicrophoneSource
 from ..detection.rms import RMSDetector
 from ..recording.metadata import RecordingMetadata
@@ -372,19 +372,13 @@ def get_instruments(engine=Depends(get_engine)):
     """Report only observed hardware/software capabilities; never invent devices."""
     fifo_path = engine.config.fifo_path
     fifo_exists = os.path.exists(fifo_path) and stat.S_ISFIFO(os.stat(fifo_path).st_mode)
-    hackrf_tool = shutil.which("hackrf_info")
-    hackrf_present = False
-    hackrf_detail = "hackrf_info is not installed"
-    if hackrf_tool:
-        try:
-            probe = subprocess.run(
-                [hackrf_tool], capture_output=True, text=True, timeout=4, check=False
-            )
-            output = (probe.stdout + probe.stderr).strip()
-            hackrf_present = probe.returncode == 0 and "No HackRF boards found" not in output
-            hackrf_detail = output.splitlines()[0] if output else f"exit code {probe.returncode}"
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            hackrf_detail = str(exc)
+    try:
+        hackrf_devices = list_hackrf_devices()
+        hackrf_present = bool(hackrf_devices)
+        hackrf_detail = ", ".join(device["label"] for device in hackrf_devices) or "Aucun HackRF USB détecté"
+    except RuntimeError as exc:
+        hackrf_present = False
+        hackrf_detail = str(exc)
     audio_devices = MicrophoneSource.list_devices()
     return {
         "audio_inputs": len(audio_devices),
@@ -443,7 +437,10 @@ def stop_monitoring(engine=Depends(get_engine)):
 
 @router.get("/audio/hackrf/devices")
 def get_hackrf_devices():
-    return list_hackrf_devices()
+    try:
+        return list_hackrf_devices()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 class ScanStart(ScanPlan):
@@ -486,6 +483,32 @@ def control_hackrf_scan(request: ScanControl, engine=Depends(get_engine)):
 def set_hackrf_auto_recording(request: HackRFAutoRecording, engine=Depends(get_engine)):
     with engine.control_lock:
         engine.set_hackrf_auto_record(request.enabled)
+        return engine.get_telemetry()
+
+
+class HackRFRecordingMode(BaseModel):
+    mode: RecordingMode
+
+
+class HackRFConfirmation(BaseModel):
+    request_id: float
+    accept: bool
+
+
+@router.put("/audio/hackrf/recording-mode")
+def set_hackrf_record_mode(request: HackRFRecordingMode, engine=Depends(get_engine)):
+    with engine.control_lock:
+        engine.set_hackrf_record_mode(request.mode)
+        return engine.get_telemetry()
+
+
+@router.post("/audio/hackrf/confirmation")
+def answer_hackrf_confirmation(request: HackRFConfirmation, engine=Depends(get_engine)):
+    with engine.control_lock:
+        try:
+            engine.answer_voice_confirmation(request.request_id, request.accept)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         return engine.get_telemetry()
 
 

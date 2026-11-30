@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { AppSettings, AudioDevice } from '../types';
-import { getEngineDisplayState, normalizeDeviceName, reconcileSelectedDevice, selectDeviceForSource, settingsForSelectedDevice } from './deviceReconciliation';
+import { getEngineDisplayState, normalizeDeviceName, reconcileSelectedDevice, resolveHackRFSelection, selectDeviceForSource, settingsForSelectedDevice } from './deviceReconciliation';
 
 const configured: AppSettings = {
   source: 'usb', device_id: 8, device_name: 'USB Audio CODEC',
@@ -94,4 +94,12 @@ test('missing selection clears every old device identity field', () => {
     device_default_samplerate: undefined, device_alsa_card_id: undefined,
     device_alsa_device: undefined,
   });
+});
+
+test('HackRF rediscovery resolves stale selections without guessing among devices', () => {
+  const first = { serial: '00000000aabb1122' };
+  const second = { serial: 'eeff3344' };
+  assert.equal(resolveHackRFSelection([first, second], 'aabb1122'), first);
+  assert.equal(resolveHackRFSelection([first], 'deadbeef'), first);
+  assert.equal(resolveHackRFSelection([first, second], 'deadbeef'), undefined);
 });

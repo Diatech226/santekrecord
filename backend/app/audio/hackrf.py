@@ -13,20 +13,60 @@ from .base import AudioSource
 from .hackrf_protocol import FRAME_BYTES, TUNE_MARKER
 
 
+USB_DEVICES = Path("/sys/bus/usb/devices")
+
+
+def _probe_hackrf():
+    try:
+        probe = subprocess.run(["hackrf_info"], capture_output=True, text=True, timeout=4)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return probe.stdout + probe.stderr
+
+
+def _hardware_error(report):
+    lower = report.lower()
+    access_errors = ("permission denied", "access denied", "libusb_error_access", "insufficient permissions")
+    if any(message in lower for message in access_errors):
+        return "Permissions USB insuffisantes pour le HackRF. Vérifiez les règles udev et le compte du serveur."
+    if "busy" in lower or "occupé" in lower:
+        return "HackRF occupé. Fermez l’autre application SDR puis réessayez."
+    return None
+
+
+def normalize_serial(serial):
+    return serial.lower().lstrip("0")
+
+
 def list_hackrf_devices():
     devices = {}
-    for path in Path("/sys/bus/usb/devices").glob("*"):
+    incomplete = False
+    for path in USB_DEVICES.glob("*"):
         try:
             if (path / "idVendor").read_text().strip() != "1d50":
                 continue
             if (path / "idProduct").read_text().strip() != "6089":
                 continue
-            serial = (path / "serial").read_text().strip().lower()
         except OSError:
             continue
+        try:
+            serial = (path / "serial").read_text().strip().lower()
+        except OSError:
+            incomplete = True
+            continue
         if re.fullmatch(r"[0-9a-f]{8,32}", serial):
-            devices[serial] = {"serial": serial, "label": f"HackRF One · {serial}"}
-    return list(devices.values())
+            devices[normalize_serial(serial)] = serial
+        else:
+            incomplete = True
+    if incomplete or not devices:
+        report = _probe_hackrf()
+        for serial in re.findall(r"^Serial number:\s*([0-9a-f]{8,32})\s*$", report, re.I | re.M):
+            devices.setdefault(normalize_serial(serial), serial.lower())
+        if not devices and (error := _hardware_error(report)):
+            raise RuntimeError(error)
+        if not devices and incomplete:
+            raise RuntimeError("HackRF détecté par Linux, mais numéro de série USB illisible. Vérifiez hackrf_info et les permissions USB.")
+    return [{"serial": serial, "label": f"HackRF One · {serial}"} for serial in sorted(devices.values())]
 
 
 class HackRFSource(AudioSource):
@@ -43,8 +83,15 @@ class HackRFSource(AudioSource):
     def start(self):
         if self.is_active:
             return
-        if self.serial not in {device["serial"] for device in list_hackrf_devices()}:
+        devices = list_hackrf_devices()
+        if not devices:
             raise RuntimeError("HackRF One absent. Connectez-le en USB et activez le mode HackRF du PortaPack.")
+        serial = next((device["serial"] for device in devices
+                       if normalize_serial(device["serial"]) == normalize_serial(self.serial)), None)
+        if serial is None:
+            raise RuntimeError("Le HackRF sélectionné n’est plus disponible. Actualisez la liste et sélectionnez un appareil.")
+        self.serial = serial
+        self.device_name = f"HackRF One · {serial}"
         if self.sample_rate != 16000:
             raise RuntimeError("Le récepteur HackRF requiert un moteur audio à 16 kHz.")
         self._diagnostics = tempfile.TemporaryFile()
@@ -70,6 +117,8 @@ class HackRFSource(AudioSource):
 
     def _error(self):
         report = os.pread(self._diagnostics.fileno(), 4096, 0).decode(errors="replace").strip()
+        if error := _hardware_error(report):
+            return error
         if "ModuleNotFoundError" in report or "ImportError" in report:
             return f"GNU Radio ou gr-osmosdr indisponible. {report}"
         return (

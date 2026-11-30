@@ -106,7 +106,7 @@ class AudioRecorderEngine:
                 raise ValueError("Arrêtez l’enregistrement avant de changer la réception.")
             self._accepting_frames = False
 
-    def start_manual(self):
+    def start_manual(self, buffered=None):
         with self._lock:
             if not self._accepting_frames:
                 raise ValueError("La réception audio est arrêtée.")
@@ -114,7 +114,11 @@ class AudioRecorderEngine:
                 return
             if not self.is_recording:
                 recording_id, start_iso = self._new_id()
-                self._open_spool(recording_id, start_iso, trigger_mode="manual")
+                mode = "voice_confirmed_manually" if buffered else "manual"
+                self._open_spool(recording_id, start_iso, trigger_mode=mode)
+                if buffered:
+                    self._append_spool(buffered)
+                    self.total_samples = sum(map(len, buffered))
                 self.session_manager.open(recording_id, start_iso, 0)
                 self.session_start_sample = 0
                 self._vad_backend = "unknown"
@@ -125,6 +129,10 @@ class AudioRecorderEngine:
                 self._trigger_mode = "voice_then_manual"
             self.manual_recording = True
             self.current_status = "communication_active"
+
+    def recent_audio(self):
+        with self._lock:
+            return list(self.pre_buffer)
 
     def set_radio_channel(self, frequency_hz):
         with self._lock:

@@ -1,4 +1,4 @@
-import { AppSettings, AudioDevice, AudioDiagnostics, CalibrationState, HackRFScanAction, HackRFScanPlan, MonitorUpdate, RecordingMeta, UsbTroubleshootResult } from '../types';
+import { AppSettings, AudioDevice, AudioDiagnostics, CalibrationState, HackRFRecordingMode, HackRFScanAction, HackRFScanPlan, MonitorUpdate, RecordingMeta, UsbTroubleshootResult } from '../types';
 
 const backendOrigin = typeof window === 'undefined'
   ? 'http://127.0.0.1:8000'
@@ -28,13 +28,17 @@ export const api = {
   controlHackRFScan: (action: HackRFScanAction) =>
     hackrfCommand('scan/control', 'POST', { action }),
 
-  setHackRFAutoRecording: (enabled: boolean) =>
-    hackrfCommand('auto-recording', 'PUT', { enabled }),
+  setHackRFRecordingMode: (mode: HackRFRecordingMode) =>
+    hackrfCommand('recording-mode', 'PUT', { mode }),
+
+  answerHackRFConfirmation: (request_id: number, accept: boolean) =>
+    hackrfCommand('confirmation', 'POST', { request_id, accept }),
 
   async getHackRFDevices(): Promise<{ serial: string; label: string }[]> {
     const res = await fetch(`${API_BASE}/audio/hackrf/devices`);
-    if (!res.ok) throw new Error(`HackRF USB · HTTP ${res.status}`);
-    return await res.json();
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.detail ?? `HackRF USB · HTTP ${res.status}`);
+    return body;
   },
 
   async setManualRecording(start: boolean): Promise<MonitorUpdate> {
