@@ -38,7 +38,14 @@ class HackRFScan:
         self.heard_signal = False
         self.quiet_samples = 0
 
+    def contains(self, frequency_hz):
+        offset = frequency_hz - self.plan.start_hz
+        return 0 <= offset <= self.plan.end_hz - self.plan.start_hz and offset % self.plan.step_hz == 0
+
     def next_channel(self, frequency_hz):
+        if not self.contains(frequency_hz):
+            self.pending_hz = self.plan.start_hz
+            return
         next_hz = frequency_hz + self.plan.step_hz
         self.pending_hz = next_hz if next_hz <= self.plan.end_hz else self.plan.start_hz
 

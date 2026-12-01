@@ -723,6 +723,8 @@ class MainAudioEngine:
             elif action == "resume":
                 self.scan.paused = False
                 self.scan.quiet_samples = 0
+                if not self.scan.contains(self.source.frequency_hz):
+                    self.scan.pending_hz = self.scan.plan.start_hz
             else:
                 self.voice_confirmation = None
                 self.recorder.stop_recording("scan_next")
@@ -984,17 +986,18 @@ class MainAudioEngine:
 
         scan = self.scan
         hop = False
-        if scan is not None:
+        if scan is not None and scan.contains(self.source.frequency_hz):
             rf_level = self.source.signal_dbfs
             voice_on_channel = effective_speech_confirmed and (
                 scan.heard_signal or rf_level >= scan.plan.signal_dbfs)
             hop = scan.observe(rf_level, voice_on_channel, len(chunk), self.config.sample_rate, self.source.frequency_hz)
 
+        active_channel = scan is None or (scan.heard_signal and not hop)
         if radio and self.hackrf_record_mode == "confirm":
             if not effective_speech_confirmed and self.voice_confirmation is None:
                 self._confirmation_armed = True
             if (self._confirmation_armed and effective_speech_confirmed
-                    and (scan is None or scan.heard_signal) and not self.recorder.is_recording):
+                    and active_channel and not self.recorder.is_recording):
                 self.voice_confirmation = VoiceConfirmation(
                     time.monotonic() + CONFIRMATION_SECONDS, self.recorder.recent_audio(),
                     int(self.config.sample_rate * CONFIRMATION_SECONDS))
@@ -1030,8 +1033,8 @@ class MainAudioEngine:
                      "radio_activity_score": decision.radio_activity_score},
             vad_backend=self.vad_detector.vad_backend,
             allow_auto=(not radio or (self.hackrf_record_mode == "auto" and
-                        (scan is None or scan.heard_signal))),
-            return_to_ambient=(not event.event_active and
+                        active_channel)),
+            return_to_ambient=(not (scan is not None and active_channel) and not event.event_active and
                                speech_prob < self.config.vad_stop_threshold),
         )
         self.ambient_learning_paused_for_voice = bool(
@@ -1046,9 +1049,12 @@ class MainAudioEngine:
             if speech_prob >= self.config.ambient_learning_vad_max else "learning_ambient"))
             if self.ambient_learning else status)
         self.current_voice_detected = effective_speech_confirmed if radio else voice_detected
-        if hop and not scan.paused and not self.recorder.manual_recording and self.voice_confirmation is None:
+        if hop and not self.recorder.manual_recording and self.voice_confirmation is None:
             self.recorder.stop_recording("scan_end")
-            scan.next_channel(self.source.frequency_hz)
+            if scan.paused:
+                scan.heard_signal = False
+            else:
+                scan.next_channel(self.source.frequency_hz)
 
     def get_telemetry(self) -> Dict[str, Any]:
         now = time.time()

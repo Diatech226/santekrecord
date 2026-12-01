@@ -367,3 +367,54 @@ def test_recording_storage_failure_cleans_start_and_can_retry(station, monkeypat
         assert "WAV inaccessible" in response["recording_error"]
     assert not client.get("/api/recordings").json()
     assert len(list(Path(engine.recordings_dir).glob("*.pcm.part"))) == 2
+
+
+@pytest.mark.parametrize("paused", [False, True])
+def test_scan_capture_follows_carrier_across_audio_pause(station, paused):
+    engine, client = station
+    engine.update_config(engine.config.model_copy(update={"communication_end_timeout_seconds": 0.5}))
+    assert start_scan(client, hang_ms=320).status_code == 200
+    source = engine.source
+    eventually(lambda: engine.scan.heard_signal)
+    if paused:
+        action(client, "pause")
+    source.voice = True
+    eventually(lambda: engine.recorder.is_recording)
+    start_frame = source.frames
+    eventually(lambda: source.frames >= start_frame + 8)
+    session_id = engine.recorder.session_telemetry()["communication_id"]
+
+    source.voice = False
+    pause_frame = source.frames
+    eventually(lambda: source.frames >= pause_frame + 70)
+    assert engine.recorder.session_telemetry()["communication_id"] == session_id
+    assert client.get("/api/recordings").json() == []
+
+    source.voice = True
+    second_phrase = source.frames
+    eventually(lambda: source.frames >= second_phrase + 8)
+    source.voice = False
+    source.carrier = False
+    eventually(lambda: len(client.get("/api/recordings").json()) == 1)
+    [recording] = client.get("/api/recordings").json()
+    assert recording["recording_id"] == session_id
+    assert recording["frequency_hz"] == CARRIER
+    assert recording["communication_end_reason"] == "scan_end"
+    if paused:
+        assert source.frequency_hz == CARRIER
+        assert engine.get_telemetry()["hackrf_scan"]["paused"]
+    else:
+        eventually(lambda: source.frequency_hz == FINAL)
+
+
+def test_next_channel_from_outside_scan_grid_uses_first_channel():
+    from backend.app.audio.scan import HackRFScan, ScanPlan
+
+    scan = HackRFScan(ScanPlan(start_hz=START, end_hz=FINAL, step_hz=12500))
+    for outside in (START - 100_000, START + 1, FINAL + 1):
+        scan.next_channel(outside)
+        assert scan.pending_hz == START
+    scan.next_channel(START)
+    assert scan.pending_hz == CARRIER
+    scan.next_channel(FINAL)
+    assert scan.pending_hz == START
