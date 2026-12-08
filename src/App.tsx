@@ -11,6 +11,7 @@ import { api } from './services/api';
 import { getEngineDisplayState, reconcileSelectedDevice, selectDeviceForSource, settingsForSelectedDevice } from './services/deviceReconciliation';
 import { StatusIndicator } from './components/StatusIndicator';
 import { AudioMeter } from './components/AudioMeter';
+import { HackRFMonitor } from './components/HackRFMonitor';
 import { HackRFControls } from './components/HackRFControls';
 import { SourceSelector } from './components/SourceSelector';
 import { SettingsPanel } from './components/SettingsPanel';
@@ -276,18 +277,20 @@ export default function App() {
     setErrorMessage(null);
 
     if (monitorRequested || engineRunning) {
-      // Stop
+      try {
+        const result = await api.stopMonitoring();
+        if (result.recording_error) setErrorMessage(result.recording_error);
+      } catch (error) {
+        setErrorMessage(error instanceof Error ? error.message : 'Unable to stop monitoring');
+        return;
+      }
       monitoringRef.current = false;
       if (wsRef.current) {
         wsRef.current.close();
         wsRef.current = null;
       }
-      try {
-        await api.stopMonitoring();
-        setRecordings(await api.getRecordings());
-      } catch {
-        // Safe fallback
-      }
+      void api.getRecordings().then(setRecordings).catch(() => {});
+      setTelemetry(null);
       setMonitorRequested(false);
       setEngineRunning(false);
       setDeviceReconnecting(false);
@@ -658,10 +661,11 @@ export default function App() {
                 }}
               />
               {settings.source === 'hackrf' && (
-                <HackRFControls settings={settings} telemetry={telemetry}
+                <HackRFControls settings={settings} telemetry={telemetry} onStop={toggleMonitoring}
                   onTuned={(updated, update) => {
                     setSettings(updated);
                     setTelemetry(update);
+                    setErrorMessage(null);
                     setEngineRunning(true);
                     setMonitorRequested(true);
                     monitoringRef.current = true;
@@ -737,12 +741,10 @@ export default function App() {
 
             {/* Action Buttons */}
             <div className="space-y-3">
-              <button
+              {settings.source !== 'hackrf' && <button
                 id="btn-toggle-monitoring"
                 type="button"
                 onClick={toggleMonitoring}
-                disabled={settings.source === 'hackrf' &&
-                  (!(monitorRequested || engineRunning) || Boolean(telemetry?.recording))}
                 style={
                   !(monitorRequested || engineRunning)
                     ? ({
@@ -764,7 +766,7 @@ export default function App() {
                 <Power className={`w-4 h-4 transition-transform duration-300 ${!(monitorRequested || engineRunning) ? 'group-hover:scale-110' : ''}`} />
                 {(monitorRequested || engineRunning) ? t.terminateSurveillance : status === 'opening'
                   ? `Opening ${settings.device_name ?? 'audio device'}...` : t.startSurveillance}
-              </button>
+              </button>}
 
               <button
                 id="btn-trigger-calibration-main"
@@ -808,7 +810,7 @@ export default function App() {
               </div>
 
               {/* Keep the live decisions visible while the telemetry panel scrolls. */}
-              <div
+              {settings.source !== 'hackrf' && <div
                 className="sticky top-2 z-30 grid grid-cols-1 gap-1.5 rounded border border-[var(--border-active)] bg-[var(--bg-card)]/95 p-1.5 shadow-lg backdrop-blur-sm sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-2"
                 aria-label="Voice decision indicators"
               >
@@ -834,7 +836,6 @@ export default function App() {
                 {(monitorRequested || engineRunning) && (
                   <button
                     id="btn-stop-monitoring-sticky"
-                    disabled={settings.source === 'hackrf' && Boolean(telemetry?.recording)}
                     type="button"
                     onClick={toggleMonitoring}
                     className="flex w-full shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded bg-[#D92D2D] px-2.5 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-white transition-colors hover:bg-[#B91C1C] sm:w-auto"
@@ -847,10 +848,10 @@ export default function App() {
                 <span className="sr-only" role="status" aria-live="polite">
                   REC {telemetry?.recording ? 'ON' : 'OFF'}
                 </span>
-              </div>
+              </div>}
 
               {/* Informative Sound Card & Live Acquisition Banner */}
-              <div id="soundcard-status-slot" className="min-h-[5.25rem] overflow-anchor-none">
+              {settings.source !== 'hackrf' && <div id="soundcard-status-slot" className="min-h-[5.25rem] overflow-anchor-none">
               {deviceReconnecting ? (
                 <div id="soundcard-reconnecting-banner" className="p-3 bg-[#FFB800]/10 border border-[#FFB800]/30 rounded text-xs text-[#FFB800]">
                   <div className="font-bold">⚠ {settings.device_name ?? 'AUDIO DEVICE'} DISCONNECTED</div>
@@ -898,10 +899,9 @@ export default function App() {
                   </div>
                 </div>
               )}
-              </div>
+              </div>}
 
-              {/* Hardware LED Meter */}
-              <AudioMeter
+              {settings.source === 'hackrf' ? <HackRFMonitor telemetry={telemetry} /> : <AudioMeter
                 levelDbfs={levelDbfs}
                 thresholdDbfs={telemetry?.event_start_threshold_dbfs ?? -38}
                 speechProb={speechProb}
@@ -913,7 +913,7 @@ export default function App() {
                 spectrum={spectrum}
                 analyserNode={null}
                 sampleRate={settings.sample_rate}
-              />
+              />}
 
               {isMonitoring && (
                 <details className="p-3 bg-[#0A0B0D] border border-[#1A1B1F] rounded text-[10px]">

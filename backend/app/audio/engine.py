@@ -5,13 +5,14 @@ from typing import Optional, Set, Callable, Dict, Any, List
 import numpy as np
 import collections
 from contextlib import nullcontext
+from dataclasses import dataclass
 
 from .base import AudioSource
 from .microphone import MicrophoneSource
 from .soundcard import SoundCardSource
 from .gnuradio import GNURadioSource
-from .hackrf import HackRFSource
-from .scan import HackRFScan, ScanAction, ScanPlan
+from .hackrf import HackRFSource, normalize_serial
+from .scan import HackRFScan, RecordingMode, ScanAction, ScanPlan
 from .alsa import ALSAArecordSource, match_alsa_device
 from .device_resolver import AudioDeviceIdentity, resolve_configured_device
 from ..detection.rms import RMSDetector
@@ -23,6 +24,16 @@ from ..detection.audio_event_gate import AudioEventDecision, AudioEventGate
 from ..recording.recorder import AudioRecorderEngine
 from ..recording.metadata import RecordingMetadata
 from ..config.settings import AppConfig, load_config
+
+
+CONFIRMATION_SECONDS = 8
+
+
+@dataclass
+class VoiceConfirmation:
+    deadline: float
+    audio: list[np.ndarray]
+    remaining_samples: int
 
 
 class MainAudioEngine:
@@ -72,8 +83,11 @@ class MainAudioEngine:
         self.control_lock = threading.RLock()
         self._radio_lock = threading.RLock()
         self.scan: Optional[HackRFScan] = None
-        self.auto_record_hackrf = True
+        self.hackrf_record_mode: RecordingMode = "auto"
+        self.voice_confirmation: Optional[VoiceConfirmation] = None
+        self._confirmation_armed = True
         self._radio_settle_samples = 0
+        self._radio_frame_ready = False
         self._capture_lock = threading.RLock()
 
         # Metrics for monitoring
@@ -507,6 +521,7 @@ class MainAudioEngine:
         self.started_at = time.time()
         self.frames_received = 0
         self.last_audio_frame_at = None
+        self._radio_frame_ready = False
         self.noise_profile = self._new_noise_profile()
         self.vad_detector.reset()
         self.speech_detector.reset()
@@ -533,6 +548,8 @@ class MainAudioEngine:
     def stop(self) -> None:
         with self._radio_lock, self._capture_lock:
             self.scan = None
+            self.voice_confirmation = None
+            self._confirmation_armed = True
             self._radio_settle_samples = 0
             self._monitor_requested = False
             self._monitor_generation += 1
@@ -575,6 +592,8 @@ class MainAudioEngine:
         """Finalize capture and immediately publish the real stopped state."""
         with self._capture_lock:
             self.current_error = reason
+            self.voice_confirmation = None
+            self._confirmation_armed = True
             if self.scan is not None:
                 self.scan = None
                 self._monitor_requested = False
@@ -673,8 +692,9 @@ class MainAudioEngine:
                 raise ValueError("Arrêtez l’enregistrement avant de démarrer le scan.")
             if self._monitor_requested and (
                     not self._is_running or not isinstance(self.source, HackRFSource)
-                    or self.source.serial != serial):
+                    or normalize_serial(self.source.serial) != normalize_serial(serial)):
                 raise ValueError("Arrêtez la réception en cours avant de sélectionner ce HackRF.")
+            self.voice_confirmation = None
             self.scan = HackRFScan(plan)
             if not self._is_running:
                 self.update_config(self.config.model_copy(update={
@@ -693,6 +713,7 @@ class MainAudioEngine:
                     return
                 raise ValueError("Aucun scan actif.")
             if action == "stop":
+                self.voice_confirmation = None
                 self.scan = None
             elif action == "pause":
                 self.scan.paused = True
@@ -702,25 +723,62 @@ class MainAudioEngine:
             elif action == "resume":
                 self.scan.paused = False
                 self.scan.quiet_samples = 0
+                if not self.scan.contains(self.source.frequency_hz):
+                    self.scan.pending_hz = self.scan.plan.start_hz
             else:
+                self.voice_confirmation = None
                 self.recorder.stop_recording("scan_next")
                 self.scan.next_channel(self.source.frequency_hz)
 
     def set_hackrf_auto_record(self, enabled: bool):
+        self.set_hackrf_record_mode("auto" if enabled else "manual")
+
+    def set_hackrf_record_mode(self, mode: RecordingMode):
         with self._radio_lock:
-            self.auto_record_hackrf = enabled
-            if self.config.source == "hackrf" and not enabled and not self.recorder.manual_recording:
+            self.hackrf_record_mode = mode
+            if mode != "confirm":
+                self.voice_confirmation = None
+            if self.config.source == "hackrf" and mode != "auto" and not self.recorder.manual_recording:
                 self.recorder.stop_recording("auto_disabled")
+
+    def _dismiss_voice_confirmation(self):
+        self.voice_confirmation = None
+        if self.scan is not None and not self.scan.paused:
+            self.scan.next_channel(self.source.frequency_hz)
+
+    def answer_voice_confirmation(self, request_id: float, accept: bool):
+        with self._radio_lock:
+            confirmation = self.voice_confirmation
+            if confirmation is None or confirmation.deadline != request_id:
+                raise ValueError("Cette demande d’enregistrement n’est plus active.")
+            if time.monotonic() >= confirmation.deadline:
+                self._dismiss_voice_confirmation()
+                raise ValueError("Cette demande d’enregistrement a expiré.")
+            if accept:
+                self.set_hackrf_manual_record(True)
+            else:
+                self._dismiss_voice_confirmation()
+
+    def _hackrf_record_ready(self):
+        return bool(self.config.source == "hackrf" and self._is_running
+                    and self._radio_frame_ready and self.last_audio_frame_at is not None
+                    and time.time() - self.last_audio_frame_at < 1.0)
 
     def set_hackrf_manual_record(self, enabled: bool):
         with self._radio_lock:
             if self.config.source != "hackrf" or (enabled and not self._is_running):
                 raise ValueError("Appliquez une fréquence HackRF avant d’enregistrer.")
             if enabled:
+                if not self._hackrf_record_ready():
+                    raise ValueError("Attendez que le canal HackRF fournisse un flux audio stable.")
+                confirmation = self.voice_confirmation
+                if confirmation is not None and time.monotonic() >= confirmation.deadline:
+                    self._dismiss_voice_confirmation()
+                    raise ValueError("Cette demande d’enregistrement a expiré.")
+                self.recorder.start_manual(confirmation.audio if confirmation else None)
                 if self.scan is not None:
-                    # A queued hop has not happened. Record the currently applied channel.
                     self.scan.pending_hz = None
-                self.recorder.start_manual()
+                self.voice_confirmation = None
             else:
                 was_recording = self.recorder.is_recording
                 self.recorder.stop_recording()
@@ -728,6 +786,9 @@ class MainAudioEngine:
                     self.scan.next_channel(self.source.frequency_hz)
 
     def _apply_scan_channel(self):
+        self._radio_frame_ready = False
+        self.voice_confirmation = None
+        self._confirmation_armed = True
         frequency = self.scan.pending_hz
         if frequency != self.source.frequency_hz:
             self.source.retune(frequency)
@@ -766,6 +827,8 @@ class MainAudioEngine:
                     with lock:
                         if not self._is_running:
                             break
+                        if self.voice_confirmation and time.monotonic() >= self.voice_confirmation.deadline:
+                            self._dismiss_voice_confirmation()
                         if self.scan is not None and self.scan.pending_hz is not None:
                             self._apply_scan_channel()
                     chunk = source.read_chunk(chunk_size=1024)
@@ -840,6 +903,8 @@ class MainAudioEngine:
         self.current_peak_dbfs = round(self.rms_detector.rms_to_dbfs(peak), 1)
         self.frames_received += len(chunk)
         self.last_audio_frame_at = time.time()
+        if radio:
+            self._radio_frame_ready = True
         if self.frames_received <= len(chunk) or self.frames_received % self.config.sample_rate < len(chunk):
             print(f"[AUDIO ENGINE] frames_received={self.frames_received} processing_rate={self.config.sample_rate} level={self.current_level_dbfs:.1f}")
         if self.current_error == "No audio callback received for 2 seconds":
@@ -921,13 +986,29 @@ class MainAudioEngine:
 
         scan = self.scan
         hop = False
-        if scan is not None:
+        if scan is not None and scan.contains(self.source.frequency_hz):
             rf_level = self.source.signal_dbfs
             voice_on_channel = effective_speech_confirmed and (
                 scan.heard_signal or rf_level >= scan.plan.signal_dbfs)
-            hop = scan.observe(rf_level, voice_on_channel, len(chunk), self.config.sample_rate)
+            hop = scan.observe(rf_level, voice_on_channel, len(chunk), self.config.sample_rate, self.source.frequency_hz)
 
-        if radio and (scan is None or scan.heard_signal or scan.paused or self.recorder.manual_recording):
+        active_channel = scan is None or (scan.heard_signal and not hop)
+        if radio and self.hackrf_record_mode == "confirm":
+            if not effective_speech_confirmed and self.voice_confirmation is None:
+                self._confirmation_armed = True
+            if (self._confirmation_armed and effective_speech_confirmed
+                    and active_channel and not self.recorder.is_recording):
+                self.voice_confirmation = VoiceConfirmation(
+                    time.monotonic() + CONFIRMATION_SECONDS, self.recorder.recent_audio(),
+                    int(self.config.sample_rate * CONFIRMATION_SECONDS))
+                self._confirmation_armed = False
+            confirmation = self.voice_confirmation
+            if confirmation and confirmation.remaining_samples:
+                samples = raw_chunk[:confirmation.remaining_samples]
+                confirmation.audio.append(samples)
+                confirmation.remaining_samples -= len(samples)
+
+        if radio and (scan is None or scan.heard_signal or scan.paused or self.recorder.manual_recording or self.voice_confirmation):
             self._broadcast({"event": "live_pcm", "pcm": raw_chunk.astype("<f4", copy=False).tobytes()})
 
         # 3. Process recorder state machine
@@ -951,9 +1032,9 @@ class MainAudioEngine:
                      "radio_activity": decision.radio_activity,
                      "radio_activity_score": decision.radio_activity_score},
             vad_backend=self.vad_detector.vad_backend,
-            allow_auto=(not radio or (self.auto_record_hackrf and
-                        (scan is None or scan.heard_signal))),
-            return_to_ambient=(not event.event_active and
+            allow_auto=(not radio or (self.hackrf_record_mode == "auto" and
+                        active_channel)),
+            return_to_ambient=(not (scan is not None and active_channel) and not event.event_active and
                                speech_prob < self.config.vad_stop_threshold),
         )
         self.ambient_learning_paused_for_voice = bool(
@@ -968,9 +1049,12 @@ class MainAudioEngine:
             if speech_prob >= self.config.ambient_learning_vad_max else "learning_ambient"))
             if self.ambient_learning else status)
         self.current_voice_detected = effective_speech_confirmed if radio else voice_detected
-        if hop and not scan.paused and not self.recorder.manual_recording:
+        if hop and not self.recorder.manual_recording and self.voice_confirmation is None:
             self.recorder.stop_recording("scan_end")
-            scan.next_channel(self.source.frequency_hz)
+            if scan.paused:
+                scan.heard_signal = False
+            else:
+                scan.next_channel(self.source.frequency_hz)
 
     def get_telemetry(self) -> Dict[str, Any]:
         now = time.time()
@@ -995,13 +1079,24 @@ class MainAudioEngine:
         selected_index = getattr(selector, "selected_index", 0)
         channel_levels = getattr(selector, "channel_rms_dbfs", [self.raw_level_dbfs, -100.0])
         scan = self.scan
+        confirmation = self.voice_confirmation
         return {
             "timestamp": now,
-            "hackrf_auto_record": self.auto_record_hackrf,
+            "hackrf_record_ready": self._hackrf_record_ready(),
+            "recording_error": self.recorder.last_error,
+            "hackrf_auto_record": self.hackrf_record_mode == "auto",
+            "hackrf_record_mode": self.hackrf_record_mode,
+            "hackrf_confirmation": None if confirmation is None else confirmation.deadline,
+            "hackrf_rf_dbfs": (
+                round(float(source.signal_dbfs), 1)
+                if isinstance(source, HackRFSource) and self._is_running and not self._radio_settle_samples
+                and self.last_audio_frame_at is not None else None
+            ),
             "hackrf_scan": None if scan is None else {
                 **scan.plan.model_dump(),
                 "paused": scan.paused,
                 "signal": scan.heard_signal,
+                "readings": scan.readings.copy(),
             },
             "applied_frequency_hz": (
                 source.frequency_hz if self._is_running and isinstance(source, HackRFSource) else None

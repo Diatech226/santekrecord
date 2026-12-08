@@ -170,7 +170,7 @@ PY
 }
 
 log "Starting backend..."
-setsid .venv/bin/python -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 &
+setsid .venv/bin/python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 &
 BACKEND_PID=$!
 wait_for_url http://127.0.0.1:8000/api/health "$BACKEND_PID" "Le backend"
 ok "Backend running : http://127.0.0.1:8000"

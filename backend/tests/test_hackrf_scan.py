@@ -1,4 +1,5 @@
 import io
+from pathlib import Path
 import time
 import wave
 
@@ -239,3 +240,181 @@ for _ in sys.stdin:
         assert source.signal_dbfs == pytest.approx(-20)
     finally:
         source.stop()
+
+
+def recording_mode(client, mode):
+    response = client.put("/api/audio/hackrf/recording-mode", json={"mode": mode})
+    assert response.status_code == 200
+    assert response.json()["hackrf_record_mode"] == mode
+
+
+def test_confirmation_preserves_voice_without_writing_until_accepted(station):
+    engine, client = station
+    recording_mode(client, "confirm")
+    assert start_scan(client).status_code == 200
+    source = engine.source
+    eventually(lambda: engine.scan.heard_signal)
+    source.voice = True
+    eventually(lambda: engine.voice_confirmation is not None)
+    state = engine.get_telemetry()
+    assert state["hackrf_scan"]["readings"][CARRIER] == -25
+    assert state["hackrf_rf_dbfs"] == -25
+    assert not list(Path(engine.recordings_dir).glob("*.part"))
+    assert client.get("/api/recordings").json() == []
+    source.carrier = False
+    source.voice = False
+    start_frame = source.frames
+    eventually(lambda: source.frames >= start_frame + 8)
+    assert source.frequency_hz == CARRIER
+    response = client.post("/api/audio/hackrf/confirmation", json={
+        "request_id": state["hackrf_confirmation"], "accept": True,
+    })
+    assert response.status_code == 200
+    assert response.json()["manual_recording"]
+    assert response.json()["hackrf_confirmation"] is None
+    assert client.post("/api/recording/stop").status_code == 200
+    eventually(lambda: source.frequency_hz == FINAL)
+    [recording] = client.get("/api/recordings").json()
+    assert recording["frequency_hz"] == CARRIER
+    assert recording["trigger_mode"] == "voice_confirmed_manually"
+    with wave.open(io.BytesIO(client.get(recording["audio_url"]).content)) as wav:
+        pcm = np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2")
+    assert set(pcm) == {1023, 8191}
+
+
+@pytest.mark.parametrize("ignore", [True, False])
+def test_unaccepted_confirmation_resumes_without_wav(station, monkeypatch, ignore):
+    monkeypatch.setattr("backend.app.audio.engine.CONFIRMATION_SECONDS", 1)
+    engine, client = station
+    recording_mode(client, "confirm")
+    assert start_scan(client).status_code == 200
+    source = engine.source
+    eventually(lambda: engine.scan.heard_signal)
+    source.voice = True
+    eventually(lambda: engine.voice_confirmation is not None)
+    request_id = engine.get_telemetry()["hackrf_confirmation"]
+    if ignore:
+        assert client.post("/api/audio/hackrf/confirmation", json={
+            "request_id": request_id, "accept": False,
+        }).status_code == 200
+    eventually(lambda: source.frequency_hz == FINAL)
+    assert engine.get_telemetry()["hackrf_confirmation"] is None
+    assert client.post("/api/audio/hackrf/confirmation", json={
+        "request_id": request_id, "accept": True,
+    }).status_code == 409
+    assert client.get("/api/recordings").json() == []
+
+
+def test_manual_mode_does_not_create_voice_offer(station):
+    engine, client = station
+    recording_mode(client, "manual")
+    assert start_scan(client).status_code == 200
+    source = engine.source
+    eventually(lambda: engine.scan.heard_signal)
+    source.voice = True
+    eventually(lambda: engine.current_voice_detected)
+    assert engine.voice_confirmation is None
+    assert not engine.recorder.is_recording
+    source.voice = False
+    assert client.post("/api/recording/start").json()["manual_recording"]
+    start_frame = source.frames
+    eventually(lambda: source.frames >= start_frame + 3)
+    assert client.post("/api/recording/stop").status_code == 200
+    [recording] = client.get("/api/recordings").json()
+    assert recording["frequency_hz"] == CARRIER
+    assert recording["trigger_mode"] == "manual"
+
+
+def test_recording_storage_failure_cleans_start_and_can_retry(station, monkeypatch):
+    engine, client = station
+    assert client.post("/api/recording/start").status_code == 409
+    assert not list(Path(engine.recordings_dir).glob("*.part"))
+    assert start_scan(client).status_code == 200
+    eventually(lambda: engine.scan.heard_signal)
+
+    def disk_full(_chunks):
+        raise OSError("disque plein")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(engine.recorder, "_append_spool", disk_full)
+        failure = client.post("/api/recording/start")
+        assert failure.status_code == 507
+        assert "disque plein" in failure.json()["detail"]
+        assert not engine.get_telemetry()["recording"]
+        assert not list(Path(engine.recordings_dir).glob("*.part"))
+        assert client.get("/api/recordings").json() == []
+
+    assert client.post("/api/recording/start").json()["manual_recording"]
+    assert engine.get_telemetry()["recording_error"] is None
+    source = engine.source
+    start_frame = source.frames
+    eventually(lambda: source.frames >= start_frame + 3)
+    with monkeypatch.context() as fault:
+        fault.setattr(engine.recorder, "_append_spool", disk_full)
+        eventually(lambda: not engine.recorder.is_recording)
+        assert "Écriture" in engine.get_telemetry()["recording_error"]
+        assert len(list(Path(engine.recordings_dir).glob("*.pcm.part"))) == 1
+    assert client.post("/api/recording/start").json()["manual_recording"]
+    start_frame = source.frames
+    eventually(lambda: source.frames >= start_frame + 3)
+    def wav_unavailable(*args, **kwargs):
+        raise RuntimeError("WAV inaccessible")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(engine.recorder, "_write_wav_atomic", wav_unavailable)
+        response = client.post("/api/recording/stop").json()
+        assert not response["recording"]
+        assert "WAV inaccessible" in response["recording_error"]
+    assert not client.get("/api/recordings").json()
+    assert len(list(Path(engine.recordings_dir).glob("*.pcm.part"))) == 2
+
+
+@pytest.mark.parametrize("paused", [False, True])
+def test_scan_capture_follows_carrier_across_audio_pause(station, paused):
+    engine, client = station
+    engine.update_config(engine.config.model_copy(update={"communication_end_timeout_seconds": 0.5}))
+    assert start_scan(client, hang_ms=320).status_code == 200
+    source = engine.source
+    eventually(lambda: engine.scan.heard_signal)
+    if paused:
+        action(client, "pause")
+    source.voice = True
+    eventually(lambda: engine.recorder.is_recording)
+    start_frame = source.frames
+    eventually(lambda: source.frames >= start_frame + 8)
+    session_id = engine.recorder.session_telemetry()["communication_id"]
+
+    source.voice = False
+    pause_frame = source.frames
+    eventually(lambda: source.frames >= pause_frame + 70)
+    assert engine.recorder.session_telemetry()["communication_id"] == session_id
+    assert client.get("/api/recordings").json() == []
+
+    source.voice = True
+    second_phrase = source.frames
+    eventually(lambda: source.frames >= second_phrase + 8)
+    source.voice = False
+    source.carrier = False
+    eventually(lambda: len(client.get("/api/recordings").json()) == 1)
+    [recording] = client.get("/api/recordings").json()
+    assert recording["recording_id"] == session_id
+    assert recording["frequency_hz"] == CARRIER
+    assert recording["communication_end_reason"] == "scan_end"
+    if paused:
+        assert source.frequency_hz == CARRIER
+        assert engine.get_telemetry()["hackrf_scan"]["paused"]
+    else:
+        eventually(lambda: source.frequency_hz == FINAL)
+
+
+def test_next_channel_from_outside_scan_grid_uses_first_channel():
+    from backend.app.audio.scan import HackRFScan, ScanPlan
+
+    scan = HackRFScan(ScanPlan(start_hz=START, end_hz=FINAL, step_hz=12500))
+    for outside in (START - 100_000, START + 1, FINAL + 1):
+        scan.next_channel(outside)
+        assert scan.pending_hz == START
+    scan.next_channel(START)
+    assert scan.pending_hz == CARRIER
+    scan.next_channel(FINAL)
+    assert scan.pending_hz == START

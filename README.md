@@ -67,7 +67,7 @@ Internet :**
 - interface web, API REST et télémétrie WebSocket sur la machine locale.
 
 Le navigateur communique encore avec les ports locaux `3000` et `8000`, mais
-cela utilise la boucle locale ou le réseau local, **pas Internet**. Aucun compte
+ces ports sont accessibles sur la boucle locale. Aucun compte
 cloud ni aucune clé d'API d'IA n'est nécessaire pour enregistrer et détecter la
 voix.
 
@@ -244,7 +244,7 @@ python -m pip install -r backend/requirements.txt
 Lancez ensuite le backend :
 
 ```bash
-python -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8000
+python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
 ```
 
 Conservez ce terminal ouvert. Pour le développement, ajoutez l'option `--reload`.
@@ -258,7 +258,7 @@ npm install
 npm run dev
 ```
 
-Ouvrez ensuite **http://127.0.0.1:3000** dans votre navigateur. Le serveur Node écoute par défaut sur toutes les interfaces ; l'interface contacte le backend sur le port `8000` de la même machine.
+Ouvrez ensuite **http://127.0.0.1:3000** dans votre navigateur. Le serveur Node écoute par défaut sur la boucle locale. L’interface contacte le backend sur le port `8000` de la même machine.
 
 ### Build de production
 
@@ -286,7 +286,12 @@ curl http://127.0.0.1:8000/api/health
 curl http://127.0.0.1:8000/api/audio/devices
 ```
 
-Pour accéder à l'application depuis une autre machine du réseau, ouvrez les ports TCP `3000` et `8000` dans le pare-feu, puis utilisez `http://ADRESSE_IP_DU_SERVEUR:3000`. N'exposez pas directement le serveur de développement sur Internet ; placez un reverse proxy avec HTTPS et une authentification devant l'application.
+Pour accéder à l’application depuis une autre machine, ouvrez un tunnel SSH vers le
+PC qui exécute SantekRecord, puis utilisez **http://127.0.0.1:3000** sur votre poste.
+
+```bash
+ssh -L 127.0.0.1:3000:127.0.0.1:3000 -L 127.0.0.1:8000:127.0.0.1:8000 utilisateur@serveur
+```
 
 ---
 
@@ -296,41 +301,52 @@ Pour accéder à l'application depuis une autre machine du réseau, ouvrez les p
 
 1. Sur Debian, Ubuntu ou Raspberry Pi OS 64 bits, installez les dépendances radio avec
    `sudo apt install gnuradio gr-osmosdr hackrf`. Le récepteur utilise les modules GNU Radio
-   du Python système. Vérifiez-les avec `/usr/bin/python3 -c 'import gnuradio, osmosdr'`.
+   du Python système. Depuis le dépôt, lancez le même contrôle d’import que le récepteur,
+   sans ouvrir le HackRF :
+   ```bash
+   /usr/bin/python3 -E -s backend/app/audio/hackrf_receiver.py --check-dependencies
+   ```
+   En cas d’échec, relevez la dernière ligne `Dépendance HackRF …` pour identifier le module
+   ou la bibliothèque en cause.
 2. Passez le PortaPack en **mode HackRF**, branchez-le en USB et vérifiez que `hackrf_info`
    voit le numéro de série avec le compte qui lance SantekRecord. Fermez les autres logiciels SDR.
-3. Lancez SantekRecord avec `./start_kali.sh` après son installation. Dans le navigateur, sélectionnez
-   **HackRF USB**, choisissez le numéro de série et saisissez en MHz la fréquence d’un canal NFM
-   autorisé et actif. Cliquez sur **Appliquer · NFM** et vérifiez la fréquence affichée.
-4. Cliquez sur **Écouter en direct**, puis sur **Enregistrer** pendant un passage sans voix.
-   Activez **Muet** pendant la capture, cliquez sur **Arrêter**, puis ouvrez le WAV dans l’historique.
-   Vérifiez la lecture du fichier et ses métadonnées (fréquence, NFM, Manuel).
-5. Laissez une voix déclencher la capture automatique. Pendant la capture, cliquez sur
-   **Enregistrer**, puis sur **Arrêter** après une pause. Vérifiez qu’un seul WAV conserve
-   le début de la voix ainsi que la fin de la capture, avec le mode **Voix puis manuel**.
+3. Lancez SantekRecord avec `./start_kali.sh`. Dans **HackRF USB**, choisissez le périphérique,
+   sélectionnez **Fréquence fixe**, saisissez un canal NFM et cliquez sur **Démarrer la réception NFM**.
+   Vérifiez la fréquence et la courbe de puissance RF dans le panneau de télémétrie.
+4. Attendez la réception du flux audio, puis sélectionnez **Manuel** et **Enregistrer**
+   pendant un passage sans voix.
+   Activez **Muet** pendant la capture, cliquez sur **Arrêter l’enregistrement** et relisez le WAV
+   dans l’historique. Vérifiez la fréquence, la modulation NFM et le mode de déclenchement.
 
-La fréquence reste fixe pendant la capture. Le récepteur travaille en réception uniquement.
+Pour comparer les diagnostics, exécutez ces commandes avec le compte qui lance le serveur.
+Si le PortaPack a été rebranché, cliquez sur **Actualiser** dans le panneau avant de choisir le périphérique.
+
+```sh
+lsusb
+hackrf_info
+curl -fsS http://127.0.0.1:8000/api/audio/hackrf/devices
+```
 
 ### Balayage NFM
 
-1. Dans **HackRF USB**, choisissez le numéro de série. Saisissez **Début (MHz)**,
-   **Fin (MHz)** et **Pas (kHz)**, puis cliquez sur **Démarrer** dans **Balayage NFM**.
-   Le scan revient au premier canal après le dernier. Fermez puis rouvrez la page
-   pour vérifier que la fréquence et l’état du scan reflètent la réception du serveur.
-2. Lancez **Écouter en direct**. Sur un canal NFM actif, vérifiez que **Signal détecté**
-   apparaît même pendant une porteuse sans voix. Ajustez le **Seuil RF (dBFS)**
-   si le scan ignore une transmission faible ou se bloque sur du bruit. La
-   **Temporisation (ms)** fixe le délai après la perte d’activité. Essayez **Pause**,
-   **Reprendre** et **Canal suivant**, notamment sur une porteuse continue.
-3. Désactivez **Autoenregistrement vocal** et vérifiez qu’une transmission reste
-   audible sans créer de WAV. Réactivez-le, attendez une capture vocale, puis
-   cliquez sur **Enregistrer** pour la prolonger dans le même fichier. Activez **Muet**
-   et cliquez sur **Arrêter l’enregistrement**. Vérifiez la reprise du scan
-   et relisez le WAV pour contrôler la fréquence et le début de la voix.
-4. Débranchez le HackRF pendant une capture. Vérifiez que le scan s’arrête,
-   que l’erreur USB apparaît et que la partie reçue est dans l’historique.
-   Rebranchez-le en mode HackRF et relancez la réception. **Arrêter le scan**
-   laisse le récepteur accordé sur le dernier canal.
+1. Sélectionnez **Balayage automatique**, renseignez **Début (MHz)**, **Fin (MHz)** et **Pas (kHz)**,
+   puis démarrez la réception. Vérifiez que le graphique se remplit au fil des canaux mesurés.
+   Le balayage continue si vous fermez le navigateur.
+2. Sur un canal NFM actif, distinguez **Porteuse**, **Voix** et **REC**. Ajustez le **Seuil RF (dBFS)**
+   et la **Temporisation (ms)** si nécessaire. Essayez **Pause**, **Reprendre** et **Canal suivant**.
+3. En mode **Automatique**, une voix confirmée démarre la capture. Une pause dans la voix
+   conserve la capture tant que la porteuse est présente. Après la perte du signal et la
+   temporisation RF, le WAV est finalisé, y compris pour une réponse radio courte confirmée.
+   Si le balayage est en pause, la fréquence reste accordée.
+   Appuyez sur **Enregistrer**
+   pendant la capture pour la prolonger dans le même fichier, puis sur **Arrêter l’enregistrement**
+   pour vérifier la reprise du balayage.
+4. En mode **Sur confirmation**, vérifiez le bip et acceptez une transmission dans les 8 secondes.
+   Si le navigateur bloque le son après un rechargement, cliquez sur **Activer le bip**.
+   Relisez le WAV pour vérifier le début de la voix et la fréquence. Lors d’une autre transmission,
+   choisissez **Ignorer** ou laissez la demande expirer. Le balayage actif reprend sans créer de WAV.
+5. Débranchez le HackRF pendant une capture et vérifiez que le balayage s’arrête, que l’erreur
+   USB apparaît et que la partie reçue figure dans l’historique.
 
 ### Entrée GNU Radio externe par FIFO
 

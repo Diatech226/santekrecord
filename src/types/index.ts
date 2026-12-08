@@ -144,6 +144,8 @@ export interface HackRFScanPlan {
   signal_dbfs: number;
 }
 
+export type HackRFRecordingMode = 'auto' | 'confirm' | 'manual';
+
 export type HackRFScanAction = 'pause' | 'resume' | 'stop' | 'next';
 
 export interface MonitorUpdate {
@@ -228,7 +230,12 @@ export interface MonitorUpdate {
   active_source?: string;
   applied_frequency_hz?: number | null;
   hackrf_auto_record?: boolean;
-  hackrf_scan?: (HackRFScanPlan & { paused: boolean; signal: boolean }) | null;
+  hackrf_record_ready?: boolean;
+  recording_error?: string | null;
+  hackrf_record_mode?: HackRFRecordingMode;
+  hackrf_confirmation?: number | null;
+  hackrf_rf_dbfs?: number | null;
+  hackrf_scan?: (HackRFScanPlan & { paused: boolean; signal: boolean; readings: Record<string, number> }) | null;
   manual_recording?: boolean;
   error_message?: string | null;
   callback_count?: number;
