@@ -33,7 +33,7 @@ def test_fixed_channel_live_and_manual_recording(tmp_path, monkeypatch):
 
     engine = MainAudioEngine(radio_config(), recordings_dir=str(tmp_path))
     monkeypatch.setattr("backend.app.audio.engine.HackRFSource", QuietHackRF)
-    monkeypatch.setattr(routes, "save_config", lambda config: config)
+    monkeypatch.setattr(routes, "save_config", lambda config, **kwargs: config)
     app = FastAPI()
     app.include_router(routes.router)
     app.dependency_overrides[routes.get_engine] = lambda: engine

@@ -19,8 +19,6 @@ class ScanPlan(BaseModel):
         return self
 
 
-RecordingMode = Literal["auto", "confirm", "manual"]
-
 ScanAction = Literal["pause", "resume", "stop", "next"]
 
 

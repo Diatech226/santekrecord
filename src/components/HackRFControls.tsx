@@ -33,7 +33,7 @@ export function HackRFControls({ settings, telemetry, onTuned, onUpdate, onStop 
   const receiving = Boolean(applied);
   const recordReady = Boolean(telemetry?.hackrf_record_ready);
   const scan = telemetry?.hackrf_scan;
-  const recordMode = telemetry?.hackrf_record_mode ?? 'auto';
+  const recordMode = telemetry?.hackrf_record_mode ?? settings.hackrf_record_mode ?? 'auto';
   const confirmation = telemetry?.hackrf_confirmation;
   const fixedFrequency = scan ? null : (applied ?? telemetry?.hackrf_configured_frequency_hz);
   const fixedReception = !scan && receiving;

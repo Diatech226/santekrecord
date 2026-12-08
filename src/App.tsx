@@ -88,6 +88,7 @@ export default function App() {
   const [telemetry, setTelemetry] = useState<MonitorUpdate | null>(null);
   const [liveWaveform, setLiveWaveform] = useState<number[]>(() => new Array(128).fill(0));
   const [spectrum, setSpectrum] = useState<number[]>(() => new Array(32).fill(0));
+  const [settingsError, setSettingsError] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [uptimeSeconds, setUptimeSeconds] = useState(0);
   const [signalVeryLow, setSignalVeryLow] = useState(false);
@@ -195,7 +196,7 @@ export default function App() {
                 device_name: update.resolved_device_name ?? current.device_name,
                 selected_device_available: true,
               };
-              void api.saveSettings(synchronized);
+              void api.saveSettings(synchronized).catch(error => setSettingsError(error.message));
               return synchronized;
             });
           }
@@ -253,7 +254,9 @@ export default function App() {
 
       const reconciled = reconcileSelectedDevice(loadedDevices, loadedSettings);
       Object.assign(loadedSettings, reconciled);
-      if (reconciled.selected_device_available) await api.saveSettings(loadedSettings);
+      if (reconciled.selected_device_available) {
+        void api.saveSettings(loadedSettings).catch(error => setSettingsError(error.message));
+      }
       setSettings(loadedSettings);
       setDevices(loadedDevices);
       setRecordings(loadedRecordings);
@@ -271,8 +274,12 @@ export default function App() {
   const handleUpdateSettings = useCallback(
     async (partial: Partial<AppSettings>) => {
       const updated: AppSettings = { ...settings, ...partial };
-      setSettings(updated);
-      await api.saveSettings(updated);
+      try {
+        setSettings(await api.saveSettings(updated));
+        setSettingsError(null);
+      } catch (error) {
+        setSettingsError(error instanceof Error ? error.message : 'Impossible de sauvegarder les réglages.');
+      }
     },
     [settings]
   );
@@ -353,7 +360,7 @@ export default function App() {
         setSettings((current) => {
           const next = { ...current, ...reconcileSelectedDevice(freshDevices, current) };
           if (settingsAreEqual(next, current)) return current;
-          if (next.selected_device_available) void api.saveSettings(next);
+          if (next.selected_device_available) void api.saveSettings(next).catch(error => setSettingsError(error.message));
           return next;
         });
       }
@@ -378,7 +385,7 @@ export default function App() {
         setSettings((current) => {
           const next = { ...current, ...reconcileSelectedDevice(fresh, current) };
           if (settingsAreEqual(next, current)) return current;
-          void api.saveSettings(next);
+          void api.saveSettings(next).catch(error => setSettingsError(error.message));
           return next;
         });
       }).catch(() => {});
@@ -403,8 +410,8 @@ export default function App() {
         setDeviceReconnecting(false);
       }
       const updated = { ...settings, ...partial };
-      setSettings(updated);
-      await api.saveSettings(updated);
+      setSettings(await api.saveSettings(updated));
+      setSettingsError(null);
       if (resume) {
         setMonitorRequested(true);
         monitoringRef.current = true;
@@ -611,6 +618,7 @@ export default function App() {
 
         {/* Keep this slot stable so transient connection states cannot reflow the page. */}
         <div id="connection-status-banners" className="mb-6 min-h-[4.25rem] space-y-2 overflow-anchor-none">
+          {settingsError && <p role="alert" className="rounded border border-red-400/40 p-3 text-xs text-red-400">{settingsError}</p>}
           {errorMessage && (
           <div id="error-banner" className="p-3 bg-[#FF4444]/10 border border-[#FF4444]/40 rounded text-xs text-[#FF4444] flex items-center justify-between">
             <div className="flex items-center gap-2">

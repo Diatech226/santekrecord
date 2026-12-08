@@ -129,6 +129,7 @@ export interface AppSettings {
   transmission_hangover_seconds?: number;
   keep_internal_pause_ms?: number;
   // HackRF / GNU Radio specific
+  hackrf_record_mode?: HackRFRecordingMode;
   hackrf_serial?: string;
   frequency_hz?: number;
   modulation?: string;

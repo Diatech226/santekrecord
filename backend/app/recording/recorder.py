@@ -116,10 +116,12 @@ class AudioRecorderEngine:
         with self._lock:
             self._accepting_frames = True
 
-    def suspend_for_capture_change(self):
+    def suspend_for_capture_change(self, before_suspend=None):
         with self._lock:
             if self.is_recording:
                 raise ValueError("Arrêtez l’enregistrement avant de changer la réception.")
+            if before_suspend is not None:
+                before_suspend()
             self._accepting_frames = False
 
     def start_manual(self, buffered=None):

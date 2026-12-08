@@ -130,7 +130,6 @@ export const api = {
   },
 
   async saveSettings(settings: AppSettings): Promise<AppSettings> {
-    localStorage.setItem('auto_recorder_settings', JSON.stringify(settings));
     let res: Response;
     try {
       res = await fetch(`${API_BASE}/settings`, {
@@ -139,7 +138,8 @@ export const api = {
         body: JSON.stringify(settings),
       });
     } catch {
-      // The backend is unreachable: offline mode intentionally keeps the local copy.
+      // Keep local settings when the backend is unreachable.
+      localStorage.setItem('auto_recorder_settings', JSON.stringify(settings));
       return settings;
     }
     if (!res.ok) {
@@ -150,9 +150,11 @@ export const api = {
       } catch {
         // Keep the HTTP status when the backend did not return JSON.
       }
-      throw new Error(`Settings saved locally but rejected by FastAPI: ${detail}`);
+      throw new Error(detail);
     }
-    return await res.json();
+    const saved: AppSettings = await res.json();
+    localStorage.setItem('auto_recorder_settings', JSON.stringify(saved));
+    return saved;
   },
 
   async startMonitoring(settings?: AppSettings): Promise<MonitorUpdate & { success: boolean; message: string }> {

@@ -523,3 +523,62 @@ def test_keep_frequency_reports_config_failure_and_can_retry(station, monkeypatc
         snapshot = second_tab.receive_json()
         assert snapshot["hackrf_scan"] is None
         assert snapshot["hackrf_configured_frequency_hz"] == CARRIER
+
+
+@pytest.mark.parametrize("mode", ["manual", "confirm"])
+def test_recording_mode_survives_restart_and_stale_settings(station, monkeypatch, mode):
+    from backend.app.config import settings
+
+    engine, client = station
+    monkeypatch.setattr(settings, "CONFIG_PATH", str(Path(engine.recordings_dir) / "config.json"))
+    monkeypatch.setattr(routes, "save_config", settings.save_config)
+    stale = engine.config.model_dump()
+    recording_mode(client, mode)
+    assert settings.load_config().hackrf_record_mode == mode
+    assert client.put("/api/settings", json=stale).json()["hackrf_record_mode"] == mode
+    restarted = MainAudioEngine(settings.load_config(), recordings_dir=engine.recordings_dir)
+    assert restarted.get_telemetry()["hackrf_record_mode"] == mode
+
+
+def test_failed_settings_write_leaves_receiver_and_preferences_unchanged(station, monkeypatch):
+    engine, client = station
+    current = engine.config.model_dump()
+
+    def deny_save(config, *, strict=False):
+        assert strict
+        raise PermissionError("disque en lecture seule")
+
+    monkeypatch.setattr(routes, "save_config", deny_save)
+    fixed = {**current, "source": "hackrf", "hackrf_serial": SERIAL, "frequency_hz": CARRIER}
+    replies = [
+        client.put("/api/audio/hackrf/recording-mode", json={"mode": "manual"}),
+        client.put("/api/audio/hackrf/auto-recording", json={"enabled": False}),
+        client.put("/api/settings", json=fixed),
+        client.post("/api/monitor/start", json=fixed),
+        start_scan(client),
+    ]
+    for response in replies:
+        assert response.status_code == 507
+        assert "disque en lecture seule" in response.json()["detail"]
+    assert engine.config.model_dump() == current
+    assert engine.scan is None and engine.source is None
+    assert not engine._is_running
+
+
+def test_failed_retune_does_not_interrupt_running_scan(station, monkeypatch):
+    engine, client = station
+    assert start_scan(client).status_code == 200
+    source = engine.source
+    eventually(lambda: engine.scan.heard_signal)
+
+    def deny_save(config, *, strict=False):
+        raise OSError("écriture refusée")
+
+    monkeypatch.setattr(routes, "save_config", deny_save)
+    fixed = engine.config.model_dump()
+    fixed["frequency_hz"] = FINAL
+    assert client.post("/api/monitor/start", json=fixed).status_code == 507
+    assert engine.source is source and source.frequency_hz == CARRIER
+    assert engine.scan is not None
+    assert engine._is_running
+    assert client.post("/api/recording/start").json()["manual_recording"]

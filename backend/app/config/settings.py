@@ -9,6 +9,7 @@ CONFIG_PATH = os.environ.get("RECORDER_CONFIG_PATH", "data/config.json")
 DEFAULT_CONFIG_PATH = "config.default.json"
 LEGACY_CONFIG_PATH = "config.json"
 CURRENT_CONFIG_VERSION = 2
+RecordingMode = Literal["auto", "confirm", "manual"]
 
 
 class AppConfig(BaseModel):
@@ -72,6 +73,7 @@ class AppConfig(BaseModel):
     fifo_path: str = Field(
         default="/tmp/hackrf_audio.f32", description="FIFO named pipe path from GNU Radio"
     )
+    hackrf_record_mode: RecordingMode = "auto"
     hackrf_serial: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{8,32}$")
     frequency_hz: Optional[int] = Field(
         default=145000000, description="Tuned SDR RF center frequency in Hz"

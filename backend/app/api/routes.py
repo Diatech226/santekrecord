@@ -11,9 +11,9 @@ from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Depends
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from ..config.settings import AppConfig, load_config, save_config
+from ..config.settings import AppConfig, RecordingMode, load_config, save_config
 from ..audio.hackrf import list_hackrf_devices
-from ..audio.scan import RecordingMode, ScanAction, ScanPlan
+from ..audio.scan import ScanAction, ScanPlan
 from ..audio.microphone import MicrophoneSource
 from ..detection.rms import RMSDetector
 from ..recording.metadata import RecordingMetadata
@@ -396,14 +396,21 @@ def get_settings(engine=Depends(get_engine)):
     return engine.config
 
 
+def persist_settings(config: AppConfig):
+    try:
+        save_config(config, strict=True)
+    except OSError as exc:
+        raise HTTPException(status_code=507, detail=f"Impossible de sauvegarder les réglages : {exc}") from exc
+
+
 @router.put("/settings", response_model=AppConfig)
 def update_settings(new_settings: AppConfig, engine=Depends(get_engine)):
     with engine.control_lock:
         try:
-            engine.update_config(new_settings)
+            engine.update_config(new_settings, persist=persist_settings)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-        return save_config(engine.config)
+        return engine.config
 
 
 @router.post("/monitor/start")
@@ -412,10 +419,9 @@ def start_monitoring(settings_override: Optional[AppConfig] = None, engine=Depen
         restarted = None
         if settings_override is not None:
             try:
-                restarted = engine.update_config(settings_override, tune=True)
+                restarted = engine.update_config(settings_override, tune=True, persist=persist_settings)
             except ValueError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
-            save_config(engine.config)
         ok = engine.start() if restarted is None else restarted
         telemetry = engine.get_telemetry()
         if not ok:
@@ -460,12 +466,11 @@ def start_hackrf_scan(request: ScanStart, engine=Depends(get_engine)):
     with engine.control_lock:
         plan = ScanPlan.model_validate(request.model_dump(exclude={"serial"}))
         try:
-            engine.start_scan(plan, request.serial)
+            engine.start_scan(plan, request.serial, persist=persist_settings)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except OSError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
-        save_config(engine.config)
         return engine.get_telemetry()
 
 
@@ -484,7 +489,7 @@ def control_hackrf_scan(request: ScanControl, engine=Depends(get_engine)):
 @router.put("/audio/hackrf/auto-recording")
 def set_hackrf_auto_recording(request: HackRFAutoRecording, engine=Depends(get_engine)):
     with engine.control_lock:
-        engine.set_hackrf_auto_record(request.enabled)
+        engine.set_hackrf_auto_record(request.enabled, persist=persist_settings)
         return engine.get_telemetry()
 
 
@@ -500,7 +505,7 @@ class HackRFConfirmation(BaseModel):
 @router.put("/audio/hackrf/recording-mode")
 def set_hackrf_record_mode(request: HackRFRecordingMode, engine=Depends(get_engine)):
     with engine.control_lock:
-        engine.set_hackrf_record_mode(request.mode)
+        engine.set_hackrf_record_mode(request.mode, persist=persist_settings)
         return engine.get_telemetry()
 
 
