@@ -152,6 +152,11 @@ export default function App() {
             return;
           }
           setTelemetry(update);
+          const fixedFrequency = update.hackrf_configured_frequency_hz;
+          if (!update.hackrf_scan && fixedFrequency != null) {
+            setSettings(current => current.source === 'hackrf' && current.frequency_hz !== fixedFrequency
+              ? { ...current, frequency_hz: fixedFrequency } : current);
+          }
           if (update.level_dbfs !== undefined) setLevelDbfs(update.level_dbfs);
           if (update.peak_dbfs !== undefined) setPeakDbfs(update.peak_dbfs);
           if (update.noise_floor_dbfs !== undefined) setAmbientNoiseDbfs(update.noise_floor_dbfs);

@@ -230,6 +230,7 @@ export interface MonitorUpdate {
   active_source?: string;
   applied_frequency_hz?: number | null;
   hackrf_auto_record?: boolean;
+  hackrf_configured_frequency_hz?: number | null;
   hackrf_record_ready?: boolean;
   recording_error?: string | null;
   hackrf_record_mode?: HackRFRecordingMode;

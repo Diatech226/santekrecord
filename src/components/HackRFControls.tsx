@@ -35,6 +35,8 @@ export function HackRFControls({ settings, telemetry, onTuned, onUpdate, onStop 
   const scan = telemetry?.hackrf_scan;
   const recordMode = telemetry?.hackrf_record_mode ?? 'auto';
   const confirmation = telemetry?.hackrf_confirmation;
+  const fixedFrequency = scan ? null : (applied ?? telemetry?.hackrf_configured_frequency_hz);
+  const fixedReception = !scan && receiving;
   const displayMode = receiving ? (scan ? 'scan' : 'fixed') : receiverMode;
   const scanStart = scan?.start_hz;
   const scanEnd = scan?.end_hz;
@@ -113,6 +115,12 @@ export function HackRFControls({ settings, telemetry, onTuned, onUpdate, onStop 
       setListening(false);
     }
   }, [receiving]);
+
+  useEffect(() => {
+    if (fixedFrequency == null) return;
+    if (fixedReception) setReceiverMode('fixed');
+    setMhz(String(fixedFrequency / 1e6));
+  }, [fixedFrequency, fixedReception]);
 
   useEffect(() => {
     if (scanStart !== undefined && scanEnd !== undefined && scanStep !== undefined &&

@@ -1,5 +1,7 @@
 import json
 import os
+import tempfile
+from contextlib import suppress
 from typing import Optional, Literal
 from pydantic import BaseModel, Field
 
@@ -129,13 +131,24 @@ def load_config() -> AppConfig:
     return config
 
 
-def save_config(config: AppConfig) -> AppConfig:
+def save_config(config: AppConfig, *, strict=False) -> AppConfig:
+    temporary_path = None
     try:
-        parent = os.path.dirname(CONFIG_PATH)
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-            f.write(config.model_dump_json(indent=2))
-    except Exception as e:
-        print(f"[Config] Error saving config: {e}")
+        parent = os.path.dirname(os.path.abspath(CONFIG_PATH))
+        os.makedirs(parent, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=parent, delete=False) as handle:
+            temporary_path = handle.name
+            handle.write(config.model_dump_json(indent=2))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_path, CONFIG_PATH)
+        temporary_path = None
+    except OSError as exc:
+        if strict:
+            raise
+        print(f"[Config] Error saving config: {exc}")
+    finally:
+        if temporary_path is not None:
+            with suppress(OSError):
+                os.unlink(temporary_path)
     return config

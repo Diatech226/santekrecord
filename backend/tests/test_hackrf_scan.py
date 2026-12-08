@@ -71,7 +71,7 @@ def station(tmp_path, monkeypatch):
     monkeypatch.setattr(engine.vad_detector, "get_speech_probability",
                         lambda samples: 0.98 if samples[0] == 0.25 else 0.0)
     monkeypatch.setattr("backend.app.audio.engine.HackRFSource", SimulatedHackRF)
-    monkeypatch.setattr(routes, "save_config", lambda config: config)
+    monkeypatch.setattr(routes, "save_config", lambda config, **kwargs: config)
     app = FastAPI()
     app.include_router(routes.router)
     app.dependency_overrides[routes.get_engine] = lambda: engine
@@ -122,6 +122,7 @@ def test_scan_carrier_voice_takeover_and_resume(station):
         state = socket.receive_json()
         assert state["hackrf_scan"]["signal"]
         assert state["applied_frequency_hz"] == CARRIER
+        assert state["hackrf_configured_frequency_hz"] == START
         assert not state["hackrf_auto_record"]
 
     source.voice = True
@@ -423,7 +424,7 @@ def test_next_channel_from_outside_scan_grid_uses_first_channel():
 def test_keep_scanned_channel_continues_audio_and_manual_capture(station, monkeypatch):
     engine, client = station
     saved_frequencies = []
-    monkeypatch.setattr(routes, "save_config", lambda config: saved_frequencies.append(config.frequency_hz))
+    monkeypatch.setattr(routes, "save_config", lambda config, **kwargs: saved_frequencies.append(config.frequency_hz))
     recording_mode(client, "manual")
     assert start_scan(client).status_code == 200
     source = engine.source
@@ -491,3 +492,34 @@ def test_fixed_frequency_auto_then_manual_without_retuning(station):
     assert {recording["trigger_mode"] for recording in recordings} == {"manual", "confirmed_voice"}
     assert {recording["frequency_hz"] for recording in recordings} == {CARRIER}
     assert source.tuned == [CARRIER]
+
+
+def test_keep_frequency_reports_config_failure_and_can_retry(station, monkeypatch):
+    from backend.app.config import settings
+
+    engine, client = station
+    assert start_scan(client).status_code == 200
+    eventually(lambda: engine.scan.heard_signal)
+    action(client, "pause")
+    config_path = Path(engine.recordings_dir) / "config.json"
+    monkeypatch.setattr(settings, "CONFIG_PATH", str(config_path))
+    monkeypatch.setattr(routes, "save_config", settings.save_config)
+    settings.save_config(engine.config, strict=True)
+    original = config_path.read_bytes()
+    def fail_config_write(*args):
+        raise PermissionError("config.json non accessible")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(settings.os, "replace", fail_config_write)
+        response = client.post("/api/audio/hackrf/scan/control", json={"action": "stop"})
+    assert response.status_code == 507
+    assert "Impossible de mémoriser la fréquence" in response.json()["detail"]
+    assert engine.scan.paused and engine.source.frequency_hz == CARRIER
+    assert config_path.read_bytes() == original
+    assert list(config_path.parent.iterdir()) == [config_path]
+    assert action(client, "stop")["hackrf_scan"] is None
+    assert settings.load_config().frequency_hz == CARRIER
+    with client.websocket_connect("/ws/monitor") as second_tab:
+        snapshot = second_tab.receive_json()
+        assert snapshot["hackrf_scan"] is None
+        assert snapshot["hackrf_configured_frequency_hz"] == CARRIER

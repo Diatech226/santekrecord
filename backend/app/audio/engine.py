@@ -706,7 +706,7 @@ class MainAudioEngine:
                     self.scan = None
                     raise OSError(self.current_error)
 
-    def control_scan(self, action: ScanAction):
+    def control_scan(self, action: ScanAction, *, persist_fixed=None):
         with self._radio_lock:
             if self.scan is None:
                 if action == "stop":
@@ -714,7 +714,10 @@ class MainAudioEngine:
                 raise ValueError("Aucun scan actif.")
             if action == "stop":
                 # Keep the applied channel and any capture or confirmation on it.
-                self.config.frequency_hz = self.source.frequency_hz
+                frequency = self.source.frequency_hz
+                if persist_fixed is not None:
+                    persist_fixed(self.config.model_copy(update={"frequency_hz": frequency}))
+                self.config.frequency_hz = frequency
                 self.scan = None
             elif action == "pause":
                 self.scan.paused = True
@@ -1083,6 +1086,9 @@ class MainAudioEngine:
         confirmation = self.voice_confirmation
         return {
             "timestamp": now,
+            "hackrf_configured_frequency_hz": (
+                self.config.frequency_hz if self.config.source == "hackrf" else None
+            ),
             "hackrf_record_ready": self._hackrf_record_ready(),
             "recording_error": self.recorder.last_error,
             "hackrf_auto_record": self.hackrf_record_mode == "auto",
