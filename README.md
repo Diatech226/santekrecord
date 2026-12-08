@@ -329,11 +329,12 @@ curl -fsS http://127.0.0.1:8000/api/audio/hackrf/devices
 
 ### Balayage NFM
 
-1. Sélectionnez **Balayage automatique**, renseignez **Début (MHz)**, **Fin (MHz)** et **Pas (kHz)**,
+1. Sélectionnez **Balayage**, renseignez **Début (MHz)**, **Fin (MHz)** et **Pas (kHz)**,
    puis démarrez la réception. Vérifiez que le graphique se remplit au fil des canaux mesurés.
    Le balayage continue si vous fermez le navigateur.
 2. Sur un canal NFM actif, distinguez **Porteuse**, **Voix** et **REC**. Ajustez le **Seuil RF (dBFS)**
-   et la **Temporisation (ms)** si nécessaire. Essayez **Pause**, **Reprendre** et **Canal suivant**.
+   et la **Temporisation (ms)** si nécessaire. Utilisez **Pause** pour suspendre le balayage
+   ou **Rester sur cette fréquence** pour passer en fréquence fixe tout en continuant l’écoute.
 3. En mode **Automatique**, une voix confirmée démarre la capture. Une pause dans la voix
    conserve la capture tant que la porteuse est présente. Après la perte du signal et la
    temporisation RF, le WAV est finalisé, y compris pour une réponse radio courte confirmée.

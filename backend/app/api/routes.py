@@ -473,9 +473,11 @@ def start_hackrf_scan(request: ScanStart, engine=Depends(get_engine)):
 def control_hackrf_scan(request: ScanControl, engine=Depends(get_engine)):
     with engine.control_lock:
         try:
-            engine.control_scan(request.action)
+            engine.control_scan(request.action, persist_fixed=lambda config: save_config(config, strict=True))
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(status_code=507, detail=f"Impossible de mémoriser la fréquence fixe : {exc}") from exc
         return engine.get_telemetry()
 
 
