@@ -296,3 +296,41 @@ def test_final_fsync_failure_does_not_publish_or_delete_spool(monkeypatch, tmp_p
     assert len(list(tmp_path.glob("*.pcm.part"))) == 1
     assert len(list(tmp_path.glob("*.recording.json.part"))) == 1
     assert "Final spool fsync failed" in capsys.readouterr().out
+
+
+def test_metadata_failure_preserves_spool_without_orphan_wav(tmp_path, monkeypatch):
+    rec = recorder(tmp_path)
+    send(rec)
+    with monkeypatch.context() as fault:
+        fault.setattr("backend.app.recording.recorder.save_metadata", Mock(side_effect=OSError("disk full")))
+        rec.stop_and_flush()
+    assert not list(tmp_path.glob("*.wav"))
+    assert len(list(tmp_path.glob("*.pcm.part"))) == 1
+
+    recorder(tmp_path)
+    [wav_path] = tmp_path.glob("*.wav")
+    assert wav_path.with_suffix(".json").exists()
+    assert not list(tmp_path.glob("*.part"))
+
+
+def test_recovery_cleans_legacy_orphan_and_is_idempotent(tmp_path):
+    rec = recorder(tmp_path)
+    send(rec)
+    rec._spool_file.close()
+    rec._spool_file = None
+    manifest, = tmp_path.glob("*.recording.json.part")
+    raw, = tmp_path.glob("*.pcm.part")
+    journal = {path: path.read_bytes() for path in (manifest, raw)}
+    orphan = raw.with_name(raw.name.removesuffix(".pcm.part") + ".wav")
+    orphan.write_bytes(b"orphan")
+
+    recorder(tmp_path)
+    [wav_path] = tmp_path.glob("*.wav")
+    assert wav_path.name.endswith("-recovered.wav")
+    assert wav_path.with_suffix(".json").exists()
+
+    for path, data in journal.items():
+        path.write_bytes(data)
+    recorder(tmp_path)
+    assert list(tmp_path.glob("*.wav")) == [wav_path]
+    assert not list(tmp_path.glob("*.part"))

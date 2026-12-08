@@ -1,4 +1,5 @@
 import os
+import re
 from fastapi import FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.datastructures import Headers
@@ -24,7 +25,7 @@ app = FastAPI(
 )
 
 LOCAL_HOSTS = ("localhost", "127.0.0.1")
-LOCAL_BROWSER_ORIGINS = tuple(f"http://{host}:{port}" for host in LOCAL_HOSTS for port in (3000, 8000))
+LOCAL_BROWSER_ORIGIN = re.compile(r"http://(?:localhost|127\.0\.0\.1)(?::[0-9]{1,5})?")
 
 
 class LocalBrowserOriginMiddleware:
@@ -35,7 +36,7 @@ class LocalBrowserOriginMiddleware:
         if scope["type"] in ("http", "websocket"):
             headers = Headers(scope=scope)
             origin = headers.get("origin")
-            if ((origin is not None and origin not in LOCAL_BROWSER_ORIGINS)
+            if ((origin is not None and not LOCAL_BROWSER_ORIGIN.fullmatch(origin))
                     or headers.get("sec-fetch-site") == "cross-site"):
                 if scope["type"] == "websocket":
                     await send({"type": "websocket.close", "code": 1008})
@@ -47,7 +48,7 @@ class LocalBrowserOriginMiddleware:
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=LOCAL_BROWSER_ORIGINS,
+    allow_origin_regex=LOCAL_BROWSER_ORIGIN.pattern,
     allow_methods=["*"],
     allow_headers=["*"],
 )
