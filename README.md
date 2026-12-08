@@ -67,7 +67,7 @@ Internet :**
 - interface web, API REST et télémétrie WebSocket sur la machine locale.
 
 Le navigateur communique encore avec les ports locaux `3000` et `8000`, mais
-cela utilise la boucle locale ou le réseau local, **pas Internet**. Aucun compte
+ces ports sont accessibles sur la boucle locale. Aucun compte
 cloud ni aucune clé d'API d'IA n'est nécessaire pour enregistrer et détecter la
 voix.
 
@@ -244,7 +244,7 @@ python -m pip install -r backend/requirements.txt
 Lancez ensuite le backend :
 
 ```bash
-python -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8000
+python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
 ```
 
 Conservez ce terminal ouvert. Pour le développement, ajoutez l'option `--reload`.
@@ -258,7 +258,7 @@ npm install
 npm run dev
 ```
 
-Ouvrez ensuite **http://127.0.0.1:3000** dans votre navigateur. Le serveur Node écoute par défaut sur toutes les interfaces ; l'interface contacte le backend sur le port `8000` de la même machine.
+Ouvrez ensuite **http://127.0.0.1:3000** dans votre navigateur. Le serveur Node écoute par défaut sur la boucle locale. L’interface contacte le backend sur le port `8000` de la même machine.
 
 ### Build de production
 
@@ -286,7 +286,12 @@ curl http://127.0.0.1:8000/api/health
 curl http://127.0.0.1:8000/api/audio/devices
 ```
 
-Pour accéder à l'application depuis une autre machine du réseau, ouvrez les ports TCP `3000` et `8000` dans le pare-feu, puis utilisez `http://ADRESSE_IP_DU_SERVEUR:3000`. N'exposez pas directement le serveur de développement sur Internet ; placez un reverse proxy avec HTTPS et une authentification devant l'application.
+Pour accéder à l’application depuis une autre machine, ouvrez un tunnel SSH vers le
+PC qui exécute SantekRecord, puis utilisez **http://127.0.0.1:3000** sur votre poste.
+
+```bash
+ssh -L 127.0.0.1:3000:127.0.0.1:3000 -L 127.0.0.1:8000:127.0.0.1:8000 utilisateur@serveur
+```
 
 ---
 
@@ -331,7 +336,8 @@ curl -fsS http://127.0.0.1:8000/api/audio/hackrf/devices
    et la **Temporisation (ms)** si nécessaire. Essayez **Pause**, **Reprendre** et **Canal suivant**.
 3. En mode **Automatique**, une voix confirmée démarre la capture. Une pause dans la voix
    conserve la capture tant que la porteuse est présente. Après la perte du signal et la
-   temporisation RF, le WAV est finalisé. Si le balayage est en pause, la fréquence reste accordée.
+   temporisation RF, le WAV est finalisé, y compris pour une réponse radio courte confirmée.
+   Si le balayage est en pause, la fréquence reste accordée.
    Appuyez sur **Enregistrer**
    pendant la capture pour la prolonger dans le même fichier, puis sur **Arrêter l’enregistrement**
    pour vérifier la reprise du balayage.

@@ -1,7 +1,9 @@
 import os
 from fastapi import FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import Headers
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.responses import PlainTextResponse
 
 from .config.settings import load_config
 from .audio.engine import MainAudioEngine
@@ -21,14 +23,36 @@ app = FastAPI(
     version="1.0.0",
 )
 
-# CORS middleware for local frontend development
+LOCAL_HOSTS = ("localhost", "127.0.0.1")
+LOCAL_BROWSER_ORIGINS = tuple(f"http://{host}:{port}" for host in LOCAL_HOSTS for port in (3000, 8000))
+
+
+class LocalBrowserOriginMiddleware:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] in ("http", "websocket"):
+            headers = Headers(scope=scope)
+            origin = headers.get("origin")
+            if ((origin is not None and origin not in LOCAL_BROWSER_ORIGINS)
+                    or headers.get("sec-fetch-site") == "cross-site"):
+                if scope["type"] == "websocket":
+                    await send({"type": "websocket.close", "code": 1008})
+                else:
+                    await PlainTextResponse("Origin not allowed", status_code=403)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=LOCAL_BROWSER_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(LocalBrowserOriginMiddleware)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=LOCAL_HOSTS)
 
 # Include REST routes
 app.include_router(api_router)

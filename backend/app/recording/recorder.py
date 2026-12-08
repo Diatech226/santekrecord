@@ -377,8 +377,10 @@ class AudioRecorderEngine:
     def _write_session(self, session, reason):
         if not session or self.total_samples <= 0:
             if session:
+                self.last_error = "Aucun échantillon audio reçu. Aucun WAV créé."
                 self._discard_spool(session.communication_id)
-            self._clear(); return
+            self._clear()
+            return
         if self._spool_file is not None:
             try:
                 # Finalization always has its own durability barrier, even if
@@ -396,8 +398,15 @@ class AudioRecorderEngine:
         else:
             raw = np.concatenate(self.recorded_chunks)
         speech_samples = sum(t.speech_samples for t in session.transmissions)
-        if (reason != "manual_stop" and
-                speech_samples < int(self.config.minimum_total_speech_ms * self.sample_rate / 1000)):
+        speech_minimum = int(self.config.minimum_total_speech_ms * self.sample_rate / 1000)
+        # The HackRF voice detector has already confirmed this transmission.
+        # Keep short radio replies when the scan closes the capture.
+        short_confirmed_radio = self.config.source == "hackrf" and speech_samples > 0
+        if reason != "manual_stop" and speech_samples < speech_minimum and not short_confirmed_radio:
+            self.last_error = (
+                f"Capture trop courte : {round(1000 * speech_samples / self.sample_rate)} ms de voix "
+                f"(minimum {self.config.minimum_total_speech_ms} ms). Aucun WAV créé."
+            )
             if isinstance(raw, np.memmap):
                 del raw
             self._discard_spool(session.communication_id)

@@ -174,3 +174,19 @@ def test_worker_dependency_check_uses_external_gnuradio(tmp_path, monkeypatch):
     with diagnostic.open("rb") as report:
         source._diagnostics = report
         assert source._error().startswith("Dépendance HackRF osmosdr")
+
+
+def test_short_confirmed_hackrf_reply_is_saved(tmp_path):
+    saved = []
+    recorder = AudioRecorderEngine(radio_config(), str(tmp_path), lambda meta, path: saved.append((meta, path)))
+    for _ in range(4):
+        recorder.process_frame(np.full(1024, 0.1, dtype=np.float32), -20, 0.9, speech_confirmed=True)
+    recorder.stop_recording("scan_end")
+
+    [(meta, path)] = saved
+    assert meta.frequency_hz == 145_500_000
+    assert meta.total_speech_duration_seconds == 0.256
+    with wave.open(path) as wav:
+        assert wav.getnframes() == 4096
+    assert not recorder.is_recording
+    assert recorder.last_error is None
