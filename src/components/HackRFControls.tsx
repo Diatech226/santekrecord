@@ -139,7 +139,16 @@ export function HackRFControls({ settings, telemetry, onTuned, onUpdate, onStop 
   }
 
   function controlScan(action: HackRFScanAction) {
-    void run(async () => onUpdate(await api.controlHackRFScan(action)));
+    void run(async () => {
+      const update = await api.controlHackRFScan(action);
+      if (action === 'stop' && update.applied_frequency_hz != null) {
+        setReceiverMode('fixed');
+        setMhz(String(update.applied_frequency_hz / 1e6));
+        onTuned({ ...settings, frequency_hz: update.applied_frequency_hz }, update);
+      } else {
+        onUpdate(update);
+      }
+    });
   }
 
   function toggleListening() {
@@ -231,7 +240,7 @@ export function HackRFControls({ settings, telemetry, onTuned, onUpdate, onStop 
         <button type="button" className={choice(displayMode === 'fixed')} aria-pressed={displayMode === 'fixed'}
           disabled={busy || receiving} onClick={() => setReceiverMode('fixed')}>Fréquence fixe</button>
         <button type="button" className={choice(displayMode === 'scan')} aria-pressed={displayMode === 'scan'}
-          disabled={busy || receiving} onClick={() => setReceiverMode('scan')}>Balayage automatique</button>
+          disabled={busy || receiving} onClick={() => setReceiverMode('scan')}>Balayage</button>
       </div>
       <form className="space-y-3" onSubmit={event => {
         event.preventDefault();
@@ -278,6 +287,8 @@ export function HackRFControls({ settings, telemetry, onTuned, onUpdate, onStop 
               onClick={() => controlScan(scan.paused ? 'resume' : 'pause')}>{scan.paused ? 'Reprendre' : 'Pause'}</button>
             <button type="button" className={choice(false)} disabled={busy || telemetry?.manual_recording || confirmation != null}
               onClick={() => controlScan('next')}>Canal suivant</button>
+            <button type="button" className={choice(true)} disabled={busy}
+              onClick={() => controlScan('stop')}>Rester sur cette fréquence</button>
           </div>
         )}
       </form>

@@ -418,3 +418,76 @@ def test_next_channel_from_outside_scan_grid_uses_first_channel():
     assert scan.pending_hz == CARRIER
     scan.next_channel(FINAL)
     assert scan.pending_hz == START
+
+
+def test_keep_scanned_channel_continues_audio_and_manual_capture(station, monkeypatch):
+    engine, client = station
+    saved_frequencies = []
+    monkeypatch.setattr(routes, "save_config", lambda config: saved_frequencies.append(config.frequency_hz))
+    recording_mode(client, "manual")
+    assert start_scan(client).status_code == 200
+    source = engine.source
+    eventually(lambda: engine.scan.heard_signal)
+    tuned = list(source.tuned)
+    assert client.post("/api/recording/start").json()["manual_recording"]
+    with client.websocket_connect("/ws/audio") as socket:
+        assert len(socket.receive_bytes()) == 4096
+        state = action(client, "stop")
+        assert state["hackrf_scan"] is None
+        assert state["applied_frequency_hz"] == CARRIER
+        assert state["manual_recording"]
+        assert len(socket.receive_bytes()) == 4096
+    assert saved_frequencies[-1] == CARRIER
+    assert client.get("/api/settings").json()["frequency_hz"] == CARRIER
+
+    assert client.post("/api/recording/stop").status_code == 200
+    [recording] = client.get("/api/recordings").json()
+    assert recording["frequency_hz"] == CARRIER
+    assert engine.source is source and source.tuned == tuned
+
+
+def test_keep_scanned_channel_preserves_pending_confirmation(station):
+    engine, client = station
+    recording_mode(client, "confirm")
+    assert start_scan(client).status_code == 200
+    source = engine.source
+    eventually(lambda: engine.scan.heard_signal)
+    source.voice = True
+    eventually(lambda: engine.voice_confirmation is not None)
+    request_id = engine.get_telemetry()["hackrf_confirmation"]
+    assert action(client, "stop")["hackrf_confirmation"] == request_id
+    response = client.post("/api/audio/hackrf/confirmation", json={"request_id": request_id, "accept": True})
+    assert response.status_code == 200
+    assert client.post("/api/recording/stop").status_code == 200
+    [recording] = client.get("/api/recordings").json()
+    assert recording["frequency_hz"] == CARRIER
+    assert recording["trigger_mode"] == "voice_confirmed_manually"
+
+
+def test_fixed_frequency_auto_then_manual_without_retuning(station):
+    engine, client = station
+    config = engine.config.model_copy(update={
+        "source": "hackrf", "hackrf_serial": SERIAL, "frequency_hz": CARRIER,
+    })
+    assert client.post("/api/monitor/start", json=config.model_dump()).status_code == 200
+    source = engine.source
+    eventually(lambda: engine.get_telemetry()["hackrf_record_ready"])
+    assert not engine.recorder.is_recording
+
+    source.voice = True
+    eventually(lambda: engine.recorder.is_recording)
+    start_frame = source.frames
+    eventually(lambda: source.frames >= start_frame + 8)
+    source.voice = False
+    source.carrier = False
+    eventually(lambda: len(client.get("/api/recordings").json()) == 1)
+
+    recording_mode(client, "manual")
+    assert client.post("/api/recording/start").json()["manual_recording"]
+    start_frame = source.frames
+    eventually(lambda: source.frames >= start_frame + 3)
+    assert client.post("/api/recording/stop").status_code == 200
+    recordings = client.get("/api/recordings").json()
+    assert {recording["trigger_mode"] for recording in recordings} == {"manual", "confirmed_voice"}
+    assert {recording["frequency_hz"] for recording in recordings} == {CARRIER}
+    assert source.tuned == [CARRIER]

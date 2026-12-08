@@ -713,7 +713,8 @@ class MainAudioEngine:
                     return
                 raise ValueError("Aucun scan actif.")
             if action == "stop":
-                self.voice_confirmation = None
+                # Keep the applied channel and any capture or confirmation on it.
+                self.config.frequency_hz = self.source.frequency_hz
                 self.scan = None
             elif action == "pause":
                 self.scan.paused = True

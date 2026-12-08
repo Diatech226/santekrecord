@@ -476,6 +476,8 @@ def control_hackrf_scan(request: ScanControl, engine=Depends(get_engine)):
             engine.control_scan(request.action)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if request.action == "stop":
+            save_config(engine.config)
         return engine.get_telemetry()
 
 
