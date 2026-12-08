@@ -250,3 +250,26 @@ def test_metadata_creation(tmp_path):
     meta = RecordingMetadata(recording_id="id", source="usb", device="USB", timestamp_start="a", timestamp_end="b")
     path = save_metadata(meta, str(tmp_path))
     assert json.loads(open(path, encoding="utf-8").read())["recording_id"] == "id"
+
+
+def test_acoustic_fallback_rejects_tones_and_preserves_broad_voice_like_audio():
+    from backend.app.detection.speech_detector import SpeechDetector
+    from backend.app.detection.vad import SileroVADDetector
+
+    vad = SileroVADDetector()
+    t = np.arange(vad.frame_samples) / vad.sample_rate
+    detector = SpeechDetector()
+    for frequency in (440, 987, 1000, 2371):
+        detector.reset()
+        tone = (0.12 * np.sin(2 * np.pi * frequency * t)).astype(np.float32)
+        for _ in range(3):
+            probability = vad._acoustic_vad_fallback(tone)
+            assert not detector.process(probability, -20, -70, 50, 50, 0).speech_confirmed
+
+    mixture = sum(amplitude * np.sin(2 * np.pi * frequency * t)
+                  for amplitude, frequency in [(0.05, 350), (0.04, 720), (0.03, 1130)])
+    detector.reset()
+    probability = vad._acoustic_vad_fallback(mixture.astype(np.float32))
+    for _ in range(2):
+        decision = detector.process(probability, -30, -70, 40, 40, 0)
+    assert decision.speech_confirmed

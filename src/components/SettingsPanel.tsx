@@ -6,6 +6,7 @@ import { useLanguage } from '../i18n/LanguageContext';
 interface Props {
   settings: AppSettings;
   disabled?: boolean;
+  scanActive?: boolean;
   onUpdateSettings: (newSettings: Partial<AppSettings>) => void;
   onOpenCalibration: () => void;
   ambientNoiseDbfs?: number;
@@ -15,6 +16,7 @@ interface Props {
 export const SettingsPanel: React.FC<Props> = ({
   settings,
   disabled = false,
+  scanActive = false,
   onUpdateSettings,
   onOpenCalibration,
   ambientNoiseDbfs,
@@ -23,6 +25,7 @@ export const SettingsPanel: React.FC<Props> = ({
   const { t } = useLanguage();
 
   const isAutoTrimEnabled = settings.auto_trim_silence !== false;
+  const communicationTimeout = settings.communication_end_timeout_seconds ?? 10;
   const trimMargin = settings.trim_margin_seconds ?? 0.2;
 
   return (
@@ -102,23 +105,24 @@ export const SettingsPanel: React.FC<Props> = ({
           <div className="space-y-1.5">
             <div className="flex justify-between text-[10px]">
               <span className="text-[#A0A0A0] uppercase tracking-wider">{t.silenceTail}</span>
-              <span className="text-[#00F0FF] font-mono">{settings.silence_seconds.toFixed(1)}s</span>
+              <span className="text-[#00F0FF] font-mono">{communicationTimeout.toFixed(1)}s</span>
             </div>
             <input
               id="silence-slider"
               type="range"
               min="0.5"
-              max="10.0"
+              max="120"
               step="0.5"
-              disabled={disabled}
-              value={settings.silence_seconds}
-              onChange={(e) => onUpdateSettings({ silence_seconds: Number(e.target.value) })}
+              disabled={disabled || scanActive}
+              value={communicationTimeout}
+              onChange={(e) => onUpdateSettings({ communication_end_timeout_seconds: Number(e.target.value) })}
               className="w-full accent-[#00F0FF] h-1.5 bg-[#1A1B1F] rounded-lg appearance-none cursor-pointer disabled:opacity-50"
             />
             <div className="flex justify-between text-[9px] text-[#606060] font-mono">
               <span>0.5s</span>
-              <span>10.0s</span>
+              <span>120s</span>
             </div>
+            {scanActive && <p className="text-[10px] text-[#A0A0A0]">{t.scanUsesRfHold}</p>}
           </div>
         </div>
 

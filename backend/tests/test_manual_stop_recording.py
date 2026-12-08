@@ -334,3 +334,42 @@ def test_recovery_cleans_legacy_orphan_and_is_idempotent(tmp_path):
     recorder(tmp_path)
     assert list(tmp_path.glob("*.wav")) == [wav_path]
     assert not list(tmp_path.glob("*.part"))
+
+
+def test_live_silence_timeout_change_preserves_and_finishes_capture(tmp_path):
+    rec = recorder(tmp_path, transmission_end_timeout_seconds=.1, ambient_confirm_ms=20)
+    for _ in range(5):
+        send(rec)
+    for _ in range(4):
+        send(rec, 0, speech=False)
+    assert rec.is_recording
+    rec.update_config(rec.config.model_copy(update={"communication_end_timeout_seconds": 0.5}))
+    for _ in range(5):
+        send(rec, 0, speech=False)
+    assert not rec.is_recording
+    [metadata] = tmp_path.glob("*.json")
+    saved = json.loads(metadata.read_text())
+    assert saved["communication_end_reason"] == "ambient_timeout"
+    assert saved["total_speech_duration_seconds"] == 0.32
+
+
+def test_wav_conversion_uses_bounded_blocks(tmp_path, monkeypatch):
+    from backend.app.recording import recorder as module
+
+    path = tmp_path / "blocks.wav"
+    sizes = []
+    samples = np.linspace(-1.5, 1.5, 2 * module.WAV_BLOCK_SAMPLES + 17, dtype=np.float32)
+    original_clip = np.clip
+    expected = (original_clip(samples, -1, 1) * 32767).astype("<i2")
+
+    def track_clip(block, *args, **kwargs):
+        sizes.append(len(block))
+        return original_clip(block, *args, **kwargs)
+
+    monkeypatch.setattr(module.np, "clip", track_clip)
+    AudioRecorderEngine._write_wav_atomic(str(path), samples, SR)
+    assert sizes == [module.WAV_BLOCK_SAMPLES, module.WAV_BLOCK_SAMPLES, 17]
+    with wave.open(str(path), "rb") as wav:
+        assert wav.getnframes() == len(samples)
+        actual = np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2")
+    np.testing.assert_array_equal(actual, expected)

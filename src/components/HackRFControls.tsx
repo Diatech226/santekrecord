@@ -332,6 +332,9 @@ export function HackRFControls({ settings, telemetry, onTuned, onUpdate, onStop 
         </div>
       </div>
       <p role="status">{receiveStatus && `${receiveStatus} · `}{applied ? `Réception · ${applied / 1e6} MHz · NFM` : 'Aucune fréquence appliquée'}</p>
+      {receiving && telemetry?.vad_backend === 'acoustic_fallback' && (
+        <p role="status" className="text-amber-200">Détection vocale de secours active · Silero indisponible</p>
+      )}
       {receiving && !recordReady && <p role="status">Attente d’un flux audio HackRF stable…</p>}
       {(error || telemetry?.recording_error) && <p role="alert" className="text-red-400">{error || telemetry?.recording_error}</p>}
     </div>

@@ -59,6 +59,7 @@ export interface Translations {
   strictVoice: string;
   prerecord: string;
   silenceTail: string;
+  scanUsesRfHold: string;
 
   // Theme Settings
   colorScheme: string;
@@ -372,7 +373,8 @@ export const translations: Record<Language, Translations> = {
     permissive: '0.20 (Permissive)',
     strictVoice: '0.95 (Strict Voice)',
     prerecord: 'Pre-Record',
-    silenceTail: 'Silence Tail',
+    silenceTail: 'Automatic recording silence timeout',
+    scanUsesRfHold: 'Scan mode uses the RF hold time.',
 
     colorScheme: 'Color Scheme / Theme',
     themeDark: 'Dark',
@@ -675,7 +677,8 @@ export const translations: Record<Language, Translations> = {
     permissive: '0.20 (Permissif)',
     strictVoice: '0.95 (Voix Stricte)',
     prerecord: 'Pré-Enregistrement',
-    silenceTail: 'Fin de Silence',
+    silenceTail: 'Délai de silence avant arrêt automatique',
+    scanUsesRfHold: 'En balayage, la temporisation RF s’applique.',
 
     colorScheme: 'Schéma de Couleurs / Thème',
     themeDark: 'Sombre',

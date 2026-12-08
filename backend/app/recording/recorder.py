@@ -18,13 +18,9 @@ from .trimmer import trim_to_speech
 from .segmenter import SpeechSegmenter
 from ..config.settings import AppConfig
 
-try:
-    import soundfile as sf
-except ImportError:  # pragma: no cover
-    sf = None
-
-
 SPOOL_FSYNC_INTERVAL_SECONDS = 300
+WAV_BLOCK_SAMPLES = 65_536
+ARCHIVED_METRICS = ("dynamic_threshold_dbfs", "noise_floor_dbfs", "snr_db", "speech_band_snr_db")
 
 
 class AudioRecorderEngine:
@@ -43,7 +39,7 @@ class AudioRecorderEngine:
         self._wait_for_voice_end = False
         self.current_status = "idle"
         self.last_error: Optional[str] = None
-        self.metrics = []
+        self.metrics = {}
         self.segmenter = SpeechSegmenter()  # compatibility for legacy integrations
         self.radio_activity_samples = 0
         self.meaningful_radio_samples = 0
@@ -98,7 +94,7 @@ class AudioRecorderEngine:
                 self._publish_recording(meta, recovered_base + ".wav", raw)
                 del raw
                 self._remove_recovery_spool(original_base, raw_path, manifest_path)
-            except (OSError, RuntimeError, ValueError, KeyError) as exc:
+            except (OSError, RuntimeError, ValueError, KeyError, wave.Error) as exc:
                 # A potentially recoverable spool is evidence, never startup trash.
                 print(f"[RECORDER] Preserving unrecoverable spool {raw_path}: {exc}")
 
@@ -258,9 +254,12 @@ class AudioRecorderEngine:
             self.config.max_communication_seconds, self.config.ambient_confirm_ms)
 
     def update_config(self, config):
-        self.config, self.sample_rate = config, config.sample_rate
-        if not self.is_recording:
-            self._configure_managers()
+        with self._lock:
+            self.config, self.sample_rate = config, config.sample_rate
+            if self.is_recording:
+                self.session_manager.end_timeout = int(config.communication_end_timeout_seconds * self.sample_rate)
+            else:
+                self._configure_managers()
 
     def _new_id(self):
         now = datetime.now(timezone.utc)
@@ -332,7 +331,7 @@ class AudioRecorderEngine:
             self.session_manager.open(communication_id, start_iso, 0)
             self.is_recording = True
             self.event_buffer_samples = 0
-            self.metrics = []
+            self.metrics = {}
             self._vad_backend = vad_backend
             start, end = self.total_samples - len(chunk), self.total_samples
             self.transmission_manager.process(start, end, True, radio_activity, False, 1)
@@ -352,7 +351,11 @@ class AudioRecorderEngine:
         start, end = self.total_samples, self.total_samples + len(chunk)
         self.total_samples = end
         if metrics:
-            self.metrics.append(metrics)
+            for key in ARCHIVED_METRICS:
+                value = metrics.get(key)
+                if value is not None:
+                    total, count = self.metrics.get(key, (0.0, 0))
+                    self.metrics[key] = (total + float(value), count + 1)
         if radio_activity:
             self.radio_activity_samples += len(chunk)
         spectral_change = float((metrics or {}).get("spectral_change", 0.0))
@@ -394,7 +397,7 @@ class AudioRecorderEngine:
         session = self.session_manager.finish(reason)
         try:
             self._write_session(session, reason)
-        except (OSError, RuntimeError) as exc:
+        except (OSError, RuntimeError, wave.Error) as exc:
             self._reset_after_storage_error(f"Impossible de finaliser l’enregistrement : {exc}")
 
     def _write_session(self, session, reason):
@@ -447,11 +450,10 @@ class AudioRecorderEngine:
             self._clear(); return
         trim_offset = round(result.leading_seconds * self.sample_rate)
         wav_path = os.path.join(self.recordings_dir, session.communication_id + ".wav")
-        pcm = (np.clip(result.samples, -1, 1) * 32767).astype(np.int16)
         self.current_status = "saving_communication"
         def avg(key):
-            values = [float(m[key]) for m in self.metrics if m.get(key) is not None]
-            return round(sum(values) / len(values), 2) if values else None
+            total, count = self.metrics.get(key, (0.0, 0))
+            return round(total / count, 2) if count else None
         transmissions = [t.as_dict(self.sample_rate, trim_offset) for t in session.transmissions]
         gaps = [round(transmissions[i]["start_sec"] - transmissions[i-1]["end_sec"], 3)
                 for i in range(1, len(transmissions))]
@@ -477,7 +479,7 @@ class AudioRecorderEngine:
             trimmed_leading_seconds=round(result.leading_seconds, 3), trimmed_trailing_seconds=round(result.trailing_seconds, 3),
             speech_segment_count=len(all_segments), transmission_count=len(transmissions), transmissions=transmissions,
             inter_transmission_gap_seconds=gaps, communication_end_reason=reason)
-        self._publish_recording(meta, wav_path, pcm, pcm16=True)
+        self._publish_recording(meta, wav_path, result.samples)
         if isinstance(raw, np.memmap):
             del raw
         self._discard_spool(session.communication_id)
@@ -495,7 +497,7 @@ class AudioRecorderEngine:
     def _clear(self):
         if self._spool_file is not None:
             self._spool_file.close(); self._spool_file = None
-        self.recorded_chunks = []; self.total_samples = 0; self.metrics = []
+        self.recorded_chunks = []; self.total_samples = 0; self.metrics = {}
         self.transmission_manager.reset(); self.segmenter.reset(); self.radio_activity_samples = 0
         self.meaningful_radio_samples = 0; self.is_recording = False
         self.event_buffer_samples = 0
@@ -511,24 +513,26 @@ class AudioRecorderEngine:
                 os.remove(path)
         self._spool_path = None
 
-    def _publish_recording(self, meta, wav_path, samples, *, pcm16=False):
-        self._write_wav_atomic(wav_path, samples, meta.sample_rate, pcm16=pcm16)
+    def _publish_recording(self, meta, wav_path, samples):
         try:
+            self._write_wav_atomic(wav_path, samples, meta.sample_rate)
             save_metadata(meta, self.recordings_dir)
-        except (OSError, RuntimeError):
-            self._remove_recording_files(meta.recording_id, (".wav", ".json.part"))
+        except (OSError, RuntimeError, wave.Error):
+            self._remove_recording_files(meta.recording_id, (".wav.part", ".wav", ".json.part"))
             raise
 
     @staticmethod
-    def _write_wav_atomic(wav_path, samples, sample_rate, pcm16=False):
+    def _write_wav_atomic(wav_path, samples, sample_rate):
         temporary = wav_path + ".part"
-        pcm = samples if pcm16 else (np.clip(samples, -1, 1) * 32767).astype(np.int16)
-        if sf is not None:
-            sf.write(temporary, pcm, sample_rate, subtype="PCM_16", format="WAV")
-        else:
-            with wave.open(temporary, "wb") as wf:
-                wf.setparams((1, 2, sample_rate, 0, "NONE", "not compressed"))
-                wf.writeframes(np.asarray(pcm, dtype=np.int16).tobytes())
+        with wave.open(temporary, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sample_rate)
+            wf.setnframes(len(samples))
+            for start in range(0, len(samples), WAV_BLOCK_SAMPLES):
+                block = samples[start:start + WAV_BLOCK_SAMPLES]
+                pcm = (np.clip(block, -1, 1) * 32767).astype("<i2")
+                wf.writeframesraw(pcm.tobytes())
         os.replace(temporary, wav_path)
 
     def session_telemetry(self):

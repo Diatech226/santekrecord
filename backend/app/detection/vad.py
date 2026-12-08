@@ -197,8 +197,15 @@ class SileroVADDetector:
         rms = float(np.sqrt(np.mean(chunk ** 2)))
         windowed = chunk * np.hanning(len(chunk))
         power = np.abs(np.fft.rfft(windowed)) ** 2
+        total_power = power.sum()
+        peak = int(np.argmax(power))
+        # Capture Hann leakage around an off-bin sinusoid before measuring
+        # speech-band energy. A nearly single-frequency frame is a tone.
+        peak_power = power[max(0, peak - 2):peak + 3].sum()
+        if total_power <= 1e-12 or peak_power >= 0.97 * total_power:
+            return 0.0
         freqs = np.fft.rfftfreq(len(chunk), 1 / self.sample_rate)
-        ratio = float(power[(freqs >= 250) & (freqs <= 4000)].sum() / (power.sum() + 1e-12))
+        ratio = float(power[(freqs >= 250) & (freqs <= 4000)].sum() / total_power)
         zcr = float(np.mean(np.diff(np.signbit(chunk))))
         zcr_score = max(0., 1. - abs(zcr - .12) / .16)
         # No absolute RMS gate: spectral shape still recognizes quiet speech.

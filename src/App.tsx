@@ -744,6 +744,7 @@ export default function App() {
             <div className="p-4 bg-[#111215] border border-[#1A1B1F] rounded-lg">
               <SettingsPanel
                 settings={settings}
+                scanActive={Boolean(telemetry?.hackrf_scan)}
                 disabled={captureOpening}
                 ambientNoiseDbfs={ambientNoiseDbfs}
                 effectiveGain={effectiveGain}
